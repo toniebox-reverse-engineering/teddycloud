@@ -36,6 +36,13 @@ def setting(name, value):
     assert status == 200 and LOCK not in body
 
 
+def assert_box_time(box):
+    status, _, body = box.request("GET", "/v1/time")
+    assert status == 200
+    assert LOCK not in body, "Received a lock message instead of a time response"
+    assert body.strip().isdigit(), f"Invalid time response: {body!r}"
+
+
 def run_case(case):
     base = urlparse(os.environ["TEDDYCLOUD_BASE_URL"])
     box = Box("deadbeef0060", os.environ["TC_SANDBOX"], base.hostname,
@@ -45,7 +52,7 @@ def run_case(case):
         setting("security_mit.onBlacklistDomain", "true")
         setting("security_mit.onCrawler", "true")
         setting("security_mit.lockAccess", "true")
-        assert box.request("GET", "/v1/time")[0] == 200
+        assert_box_time(box)
         setting("core.allowNewBox", "false")
 
         if case == "api_probes":
@@ -54,14 +61,14 @@ def run_case(case):
             assert box.request("GET", "/v1/time", use_cert=False)[0] == 401
             assert b"true" == web("GET", "/api/settings/get/core.boxCertAuth")[1]
             # An accepted certificate with an unusual UA must not trigger a web lock either.
-            assert box.request("GET", "/v1/time")[0] == 200
+            assert_box_time(box)
             assert LOCK not in web("GET", "/api/settings/get/core.boxCertAuth")[1]
             # The exemption does not expose management handlers through the API listener.
             assert box.request("GET", "/api/settings/get/core.boxCertAuth")[0] == 404
         elif case == "web_incident":
             assert LOCK in web("GET", "/api/settings/get/core.boxCertAuth", crawler=True)[1]
             assert LOCK in web("GET", "/api/settings/get/core.boxCertAuth")[1]
-            assert box.request("GET", "/v1/time")[0] == 200
+            assert_box_time(box)
             assert box.request("GET", "/v1/time", use_cert=False)[0] == 401
         elif case in ("unprotected_api", "overlay_unprotected_api"):
             overlay = f"?overlay={box.mac}" if case == "overlay_unprotected_api" else ""
@@ -86,7 +93,7 @@ def run_case(case):
             try:
                 assert unknown.request("GET", "/v1/time")[0] == 401
                 assert LOCK not in web("GET", "/api/settings/get/core.boxCertAuth")[1]
-                assert box.request("GET", "/v1/time")[0] == 200
+                assert_box_time(box)
             finally:
                 unknown.close()
     finally:
