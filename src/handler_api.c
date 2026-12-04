@@ -15,6 +15,7 @@
 #include "handler.h"
 #include "handler_api.h"
 #include "http/mime.h"
+#include "cfw.h"
 #include "handler_cloud.h"
 #include "settings.h"
 #include "stats.h"
@@ -290,6 +291,39 @@ error_t handleApiAssignUnknown(HttpConnection *connection, const char_t *uri, co
     return httpOkResponse(connection);
 }
 
+/* "0=On|1=Off" -> "values": [{"value": 0, "label": "On"}, ...] */
+static void settings_add_values_json(cJSON *jsonEntry, const char *values)
+{
+    cJSON *jsonValues = cJSON_AddArrayToObject(jsonEntry, "values");
+    char *list = osAllocMem(osStrlen(values) + 1);
+    if (jsonValues == NULL || list == NULL)
+    {
+        osFreeMem(list);
+        return;
+    }
+    osStrcpy(list, values);
+
+    for (char *item = list; item != NULL;)
+    {
+        char *next = osStrchr(item, '|');
+        if (next != NULL)
+        {
+            *next++ = '\0';
+        }
+        char *sep = osStrchr(item, '=');
+        if (sep != NULL)
+        {
+            *sep = '\0';
+            cJSON *jsonValue = cJSON_CreateObject();
+            cJSON_AddNumberToObject(jsonValue, "value", strtol(item, NULL, 10));
+            cJSON_AddStringToObject(jsonValue, "label", sep + 1);
+            cJSON_AddItemToArray(jsonValues, jsonValue);
+        }
+        item = next;
+    }
+    osFreeMem(list);
+}
+
 error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     cJSON *json = cJSON_CreateObject();
@@ -372,6 +406,10 @@ error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const c
             cJSON_AddNumberToObject(jsonEntry, "valueInit", opt->init.unsigned_value);
             cJSON_AddNumberToObject(jsonEntry, "min", opt->min.unsigned_value);
             cJSON_AddNumberToObject(jsonEntry, "max", opt->max.unsigned_value);
+            if (opt->values != NULL)
+            {
+                settings_add_values_json(jsonEntry, opt->values);
+            }
             break;
         case TYPE_SIGNED:
             cJSON_AddStringToObject(jsonEntry, "type", "int");
@@ -569,8 +607,8 @@ static void apply_setting(const char *item, uint8_t settingsId, bool derive_dirs
 
 error_t handleApiSettingsSet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
-    char response[256];
-    osSprintf(response, "ERROR");
+    const char *response = "invalid value";
+    uint_t statusCode = 400;
     const char *item = &uri[18];
 
     char_t data[BODY_BUFFER_SIZE];
@@ -605,22 +643,25 @@ error_t handleApiSettingsSet(HttpConnection *connection, const char_t *uri, cons
             TRACE_DEBUG("got overlay '%s'\r\n", overlay);
         }
 
-        bool success = false;
-        if (size > 0)
+        /* an empty value is valid for a text setting only */
+        setting_item_t *opt = settings_get_by_name_ovl(item, overlay);
+        if (opt == NULL)
         {
-            success = settings_set_by_string_ovl(item, data, overlay);
+            response = "unknown setting";
+            statusCode = 404;
         }
-
-        if (success)
+        else if ((size > 0 || opt->type == TYPE_STRING) && settings_set_by_string_ovl(item, data, overlay))
         {
             uint8_t settingsId = get_overlay_id(overlay);
             apply_setting(item, settingsId, settingsId > 0);
-            osStrcpy(response, "OK");
+            response = "OK";
+            statusCode = 200;
         }
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(response));
-    return httpWriteResponseString(connection, response, false);
+    connection->response.statusCode = statusCode;
+    return httpWriteResponseString(connection, (char_t *)response, false);
 }
 error_t handleApiSettingsReset(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
@@ -5125,6 +5166,19 @@ error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client
                 addToniesJsonInfoJson(item2, contentJson._source_model, jsonSourceInfo);
                 cJSON *tonieInfoCopy = cJSON_DetachItemFromObject(jsonSourceInfo, "tonieInfo");
                 cJSON_AddItemToObject(jsonEntry, "sourceInfo", tonieInfoCopy);
+            }
+            if (cfw_tag_is_event_ruid(client_ctx->settings, ruid))
+            {
+                /* an event tag plays no content: the event tag picture instead of that of the content */
+                cJSON_DeleteItemFromObject(jsonEntry, "sourceInfo");
+                cJSON *jsonSourceInfo = cJSON_CreateObject();
+                addToniesJsonInfoJson(NULL, "", jsonSourceInfo);
+                cJSON *eventInfo = cJSON_DetachItemFromObject(jsonSourceInfo, "tonieInfo");
+                cJSON_Delete(jsonSourceInfo);
+                cJSON_ReplaceItemInObject(eventInfo, "series", cJSON_CreateString("Event-Tag"));
+                cJSON_ReplaceItemInObject(eventInfo, "picture", cJSON_CreateString(client_ctx->settings->cfw.event_image));
+                cJSON_AddItemToObject(jsonEntry, "sourceInfo", eventInfo);
+                cJSON_AddBoolToObject(jsonEntry, "cfwEvent", true);
             }
 
             if (cJSON_IsArray(jsonTarget))

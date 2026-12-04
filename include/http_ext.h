@@ -37,7 +37,9 @@ HttpRangeResult httpExtResolveRange(const HttpRangeHeader *range, uint32_t size,
 #define HTTP_REQUEST_PRIVATE_HEADER_FIELDS      \
     char userAgent[128 + 1];                    \
     char ifRange[HTTP_SERVER_IFRANGE_MAX_LEN + 1]; \
-    HttpRangeHeader Range;
+    HttpRangeHeader Range;                      \
+    uint32_t cfwBuild;      /* X-CFW-Build: build of the custom firmware, 0: none */ \
+    uint32_t cfwRolledBack; /* X-CFW-Rolled-Back: build the last trial start rolled back, 0: none */
 
 #define HTTP_RESPONSE_PRIVATE_HEADER_FIELDS \
     const char *contentRange;
