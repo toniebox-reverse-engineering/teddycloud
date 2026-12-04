@@ -20,6 +20,7 @@
 #define CFW_ESP32_BODY_MAX (CFW_ESP32_SLOT_SIZE + 64)
 /* a flash dump of the ESP32 box, which may hold the original firmware */
 #define CFW_ESP32_DUMP_MAX 0x1000000
+#define CC3200_BOOTLOADER_REPO "toniebox-reverse-engineering/hackiebox_ng_bl"
 #define CFW_BUILD_BLOCK_MAGIC 0xBEAC0005u
 /* a CA bundle of the system is some 200 KB */
 #define CFW_CA_BUNDLE_MAX (4 * 1024 * 1024)
@@ -622,8 +623,8 @@ static bool ends_with(const char *name, size_t length, const char *suffix)
 static bool set_page(const char *platform, uint32_t build, const uint8_t *data, size_t size, const char *fallbackLabel, uint32_t *page, char *label,
                      size_t labelSize, char *message, size_t messageSize);
 
-/* files of a release package that install a CC3200 box by hand, no images: the SD bootloader, its preloader
-   for the flash and the SD card tree */
+/* files of a release package that install a CC3200 box by hand or in the browser, no images: the SD
+   bootloader, its preloader for the flash and the SD card tree */
 static bool package_extra(const char *name, size_t length)
 {
     return ends_with(name, length, "ngbootloader.bin") || (length >= 13 && osStrncmp(name, "cc3200/flash/", 13) == 0) ||
@@ -631,7 +632,8 @@ static bool package_extra(const char *name, size_t length)
 }
 
 /* the images of a release package: every .bin of the zip into the library, its setup.htm as the page
-   of each of them */
+   of each of them; with a card tree the package is kept beside the CC3200 image (<build>.zip), from
+   which the web UI installs a box */
 static bool import_zip(const uint8_t *zip, size_t length, uint32_t channel, const char *source, const char *githubTag, const char *notes,
                        cfw_image_t *images, size_t *count, char *message, size_t messageSize)
 {
@@ -641,10 +643,12 @@ static bool import_zip(const uint8_t *zip, size_t length, uint32_t channel, cons
     const uint8_t *page = NULL;
     size_t pageSize = 0;
     bool failed = false;
+    bool card = false;
     *count = 0;
     while (cfw_zip_next(zip, length, &pos, &entry))
     {
         bool extra = package_extra(entry.name, entry.nameLength);
+        card |= extra && osStrncmp(entry.name, "cc3200/card/", 12) == 0;
         bool bin = !extra && ends_with(entry.name, entry.nameLength, ".bin");
         bool htm = !extra && ends_with(entry.name, entry.nameLength, "setup.htm");
         if (!bin && !htm)
@@ -687,6 +691,15 @@ static bool import_zip(const uint8_t *zip, size_t length, uint32_t channel, cons
             osSnprintf(message, messageSize, "no image in the package");
         }
         return false;
+    }
+    for (size_t i = 0; card && i < *count; i++)
+    {
+        char *path = is_esp32(images[i].platform) ? NULL : firmware_path(images[i].platform, images[i].build, "zip");
+        if (path != NULL && !cfw_write_file(path, zip, length))
+        {
+            osSnprintf(message, messageSize, "the package could not be kept for the installation in the browser");
+        }
+        osFreeMem(path);
     }
     for (size_t i = 0; page != NULL && i < *count; i++)
     {
@@ -842,10 +855,15 @@ bool cfw_firmware_delete(const char *platform, uint32_t build)
     char *image = firmware_path(platform, build, "bin");
     char *meta = firmware_path(platform, build, "json");
     char *page = firmware_path(platform, build, "htm");
+    char *package = firmware_path(platform, build, "zip");
     bool deleted = image != NULL && meta != NULL && fsDeleteFile(image) == NO_ERROR;
     if (deleted)
     {
         fsDeleteFile(meta);
+        if (package != NULL)
+        {
+            fsDeleteFile(package);
+        }
         if (page != NULL)
         {
             fsDeleteFile(page);
@@ -855,7 +873,19 @@ bool cfw_firmware_delete(const char *platform, uint32_t build)
     osFreeMem(image);
     osFreeMem(meta);
     osFreeMem(page);
+    osFreeMem(package);
     return deleted;
+}
+
+char *cfw_firmware_package(uint32_t build)
+{
+    char *path = firmware_path(CFW_PLATFORM_CC3200, build, "zip");
+    if (path != NULL && !fsFileExists(path))
+    {
+        osFreeMem(path);
+        path = NULL;
+    }
+    return path;
 }
 
 /* from the User-Agent of the current start; without one (the settings were reloaded since) the platform the box
@@ -1015,12 +1045,12 @@ static bool page_request(HttpConnection *connection, const char_t *uri, settings
     return true;
 }
 
-/* the server for the server block: the host the box asked for, without a vendor domain
-   and with the port of the request (443 when Host has none); false: none to give */
-static bool esp32_server(HttpConnection *connection, char *host, size_t hostSize, uint16_t *port)
+/* the server for the server block from a Host value: the host without a vendor domain and
+   with its port (443 when it has none); false: none to give */
+static bool esp32_server(const char *hostPort, char *host, size_t hostSize, uint16_t *port)
 {
     static const char *vendor[] = {"tbs.toys", "bxcl.de", "boxine.de", "tonies.com", "tonies.de", "tonies.cloud"};
-    osStrncpy(host, connection->request.host, hostSize - 1);
+    osStrncpy(host, hostPort, hostSize - 1);
     host[hostSize - 1] = '\0';
     *port = 443;
     char *colon = osStrchr(host, ':');
@@ -1052,18 +1082,40 @@ static bool esp32_server(HttpConnection *connection, char *host, size_t hostSize
     return true;
 }
 
-/* the delivery body of an ESP32 image with the server block filled in, in a file of its own */
-static char *esp32_body(uint32_t build, const char *host, uint16_t port)
+/* an ESP32 image of the library with the server block filled in; NULL when it cannot be made */
+static uint8_t *esp32_image(uint32_t build, const char *host, uint16_t port, cfw_esp32_image_t *esp)
 {
     char *source = firmware_path(CFW_PLATFORM_ESP32, build, "bin");
     size_t size = 0;
     uint8_t *data = source ? cfw_read_file(source, CFW_ESP32_BODY_MAX, &size) : NULL;
     osFreeMem(source);
-    cfw_esp32_image_t esp;
-    char *path = NULL;
-    if (data != NULL && cfw_esp32_parse(data, size, &esp) && cfw_esp32_set_server(data, &esp, host, port))
+    if (data != NULL && cfw_esp32_parse(data, size, esp) && cfw_esp32_set_server(data, esp, host, port))
     {
-        esp32_fix(data, &esp);
+        esp32_fix(data, esp);
+        return data;
+    }
+    osFreeMem(data);
+    return NULL;
+}
+
+uint8_t *cfw_firmware_esp32_image(uint32_t build, const char *hostPort, size_t *length)
+{
+    char host[65];
+    uint16_t port = 0;
+    cfw_esp32_image_t esp;
+    uint8_t *data = esp32_server(hostPort, host, sizeof(host), &port) ? esp32_image(build, host, port, &esp) : NULL;
+    *length = data != NULL ? esp.length : 0;
+    return data;
+}
+
+/* the delivery body of an ESP32 image with the server block filled in, in a file of its own */
+static char *esp32_body(uint32_t build, const char *host, uint16_t port)
+{
+    cfw_esp32_image_t esp;
+    uint8_t *data = esp32_image(build, host, port, &esp);
+    char *path = NULL;
+    if (data != NULL)
+    {
         char hex[65];
         hex_digest(data, esp.length, hex);
         path = cfw_firmware_temp_path();
@@ -1154,7 +1206,7 @@ static bool esp32_install_request(HttpConnection *connection, const char_t *uri,
 
     char host[65] = "";
     uint16_t port = 0;
-    if (!esp32_server(connection, host, sizeof(host), &port))
+    if (!esp32_server(connection->request.host, host, sizeof(host), &port))
     {
         host[0] = '\0';
         port = 0;
@@ -1614,6 +1666,103 @@ static error_t github_update(bool autoDownload, char *message, size_t messageSiz
 error_t cfw_github_check(char *message, size_t messageSize)
 {
     return github_update(false, message, messageSize);
+}
+
+/* the bootloader release asset of HackieboxNG (not the debug build) */
+static cJSON *bootloader_asset(cJSON *release)
+{
+    cJSON *asset;
+    cJSON_ArrayForEach(asset, cJSON_GetObjectItemCaseSensitive(release, "assets"))
+    {
+        const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(asset, "name"));
+        size_t length = name ? osStrlen(name) : 0;
+        if (length > 4 && !osStrncmp(name, "hbng-bootloader.release_", 24) && !osStrcmp(&name[length - 4], ".zip"))
+        {
+            return asset;
+        }
+    }
+    return NULL;
+}
+
+/* fetches the newest HackieboxNG release from GitHub into path; false with message when that failed */
+static bool fetch_bootloader(const char *path, char *message, size_t messageSize)
+{
+    cfw_buffer_t buffer = {0};
+    uint32_t status = 0;
+    error_t err = github_get("api.github.com", "/repos/" CC3200_BOOTLOADER_REPO "/releases/latest", github_body, &buffer, &status);
+    cJSON *release = (err == NO_ERROR && status == 200 && buffer.data) ? cJSON_Parse(buffer.data) : NULL;
+    osFreeMem(buffer.data);
+    cJSON *asset = bootloader_asset(release);
+    const char *url = asset ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(asset, "browser_download_url")) : NULL;
+    const char *uri = url && !osStrncmp(url, "https://", 8) ? osStrchr(url + 8, '/') : NULL;
+    if (uri == NULL || (size_t)(uri - url - 8) >= 256)
+    {
+        osSnprintf(message, messageSize, "no HackieboxNG release found on GitHub (%s, HTTP %" PRIu32 ")", error2text(err), status);
+        cJSON_Delete(release);
+        return false;
+    }
+    char host[256];
+    osStrncpy(host, url + 8, uri - url - 8);
+    host[uri - url - 8] = '\0';
+
+    cfw_download_t download = {.path = cfw_firmware_temp_path()};
+    bool ok = download.path != NULL;
+    sha256Init(&download.sha);
+    err = ok ? github_get(host, uri, github_file_body, &download, &status) : ERROR_OUT_OF_MEMORY;
+    if (download.file != NULL)
+    {
+        fsCloseFile(download.file);
+    }
+    ok = ok && err == NO_ERROR && status == 200 && !download.failed && download.file != NULL;
+    /* the digest GitHub publishes for the asset ("sha256:<hex>"), on top of the checked certificate */
+    const char *digest = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(asset, "digest"));
+    if (ok && digest != NULL)
+    {
+        uint8_t sum[32];
+        char hex[65];
+        sha256Final(&download.sha, sum);
+        hex_text(sum, hex);
+        ok = !osStrncmp(digest, "sha256:", 7) && !osStrcasecmp(&digest[7], hex);
+    }
+    if (ok)
+    {
+        fsDeleteFile(path);
+        ok = fsRenameFile(download.path, path) == NO_ERROR;
+    }
+    if (!ok)
+    {
+        osSnprintf(message, messageSize, "download of the HackieboxNG release failed (%s, HTTP %" PRIu32 ")", error2text(err), status);
+        if (download.path != NULL)
+        {
+            fsDeleteFile(download.path);
+        }
+    }
+    osFreeMem((char *)download.path);
+    cJSON_Delete(release);
+    return ok;
+}
+
+uint8_t *cfw_cc3200_bootloader(size_t *length, char *message, size_t messageSize)
+{
+    static time_t checked = 0;
+    char *dir = cfw_dir(get_settings()->internal.firmwaredirfull, "");
+    char *path = dir ? custom_asprintf("%shbng-bootloader.zip", dir) : NULL;
+    osFreeMem(dir);
+    if (path == NULL)
+    {
+        osSnprintf(message, messageSize, "out of memory");
+        return NULL;
+    }
+    /* GitHub is asked at most once a day; the copy kept from before serves when it cannot be reached */
+    cfw_library_lock();
+    if (time(NULL) - checked > 24 * 60 * 60 && fetch_bootloader(path, message, messageSize))
+    {
+        checked = time(NULL);
+    }
+    uint8_t *data = cfw_read_file(path, 1024 * 1024, length);
+    cfw_library_unlock();
+    osFreeMem(path);
+    return data;
 }
 
 error_t cfw_github_download(const char *tag, char *message, size_t messageSize)
