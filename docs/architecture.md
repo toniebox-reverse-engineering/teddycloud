@@ -47,6 +47,14 @@ Both listeners funnel every request through `httpServerRequestCallback()`
 sniffing/box-generation detection and security-mitigation checks before
 falling back to serving a static file from `core.wwwdir`, or a 404.
 
+With `core.boxCertAuth` enabled, the HTTPS box API rejects requests without an
+accepted box certificate before processing automated exposure mitigations. Accepted
+box requests neither trigger those mitigations nor inherit automated web-interface
+locks; the explicit `security_mit.hardLock` still applies. Web listeners and box API
+configurations with certificate authentication disabled retain the automated
+mitigations. This separation is not permission to expose the management listeners:
+keep them private or otherwise protect them independently.
+
 Handlers are split by concern:
 
 - `handler_api.c` — browser-facing REST API (settings, file/content
@@ -66,7 +74,9 @@ audio (`toniefile.c`/`.h`, via `libopus`) wrapped in a protobuf header
 (`proto/toniebox.pb.taf-header.proto`) carrying chapter/track offsets, an
 `audio_id`, and a SHA1 integrity hash. `.tap` playlist files
 (`tonie_audio_playlist.c`) are an alternative content source that points at
-one or more other files instead of embedding audio directly.
+one or more other files instead of embedding audio directly: a playlist
+(`type: tap`) is encoded into one TAF, a random pool (`type: random`) serves
+one of its TAFs per content request (see [random-pool.md](./random-pool.md)).
 
 Per-content metadata lives in each item's `content.json`
 (`contentJson.c`): the `nocloud` flag, the `source` (a local TAF/TAP path
