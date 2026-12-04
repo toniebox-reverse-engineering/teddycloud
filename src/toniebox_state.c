@@ -193,17 +193,17 @@ bool tbs_cmd_set_vol_limit_hdp(uint8_t overlay_id, uint32_t level)
 
 bool tbs_cmd_set_led(uint8_t overlay_id, uint32_t mode)
 {
-    if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS || mode > 2)
+    if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS)
     {
         return false;
     }
     settings_t *settings = get_settings_id(overlay_id);
-    if (!settings->internal.config_used)
+    /* the setting takes its listed levels only (0, 1, 2, 5, 6) */
+    if (!settings->internal.config_used || !settings_set_unsigned_id("toniebox.led", mode, overlay_id))
     {
         return false;
     }
     TRACE_INFO("Setting LED mode to %" PRIu32 " on overlay %" PRIu8 "\r\n", mode, overlay_id);
-    settings_set_unsigned_id("toniebox.led", mode, overlay_id);
     sse_sendEvent("cmd", "led", true);
     return true;
 }

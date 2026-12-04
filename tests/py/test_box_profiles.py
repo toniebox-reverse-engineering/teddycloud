@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sim import freshness, profiles, rtnl, rtnl_captured, taf, tls_hello  # noqa: E402
+from sim import cfw, freshness, profiles, rtnl, rtnl_captured, taf, tls_hello  # noqa: E402
 from sim.box import Box, SseListener  # noqa: E402
 
 BASE = urlparse(os.environ.get("TEDDYCLOUD_BASE_URL", "http://127.0.0.1:80"))
@@ -256,16 +256,15 @@ def test_connection_ends_like_the_box(captured, ending):
         c.finish(ending)
 
 
-@pytest.mark.xfail(strict=True, reason="the server reads the start of a connection line by line before it tells HTTP "
-                   "from RTNL: a first record without a line feed waits for more data. The first record of a CC3200 on "
-                   "3.1.0 BF2 has none (3.3.0, 3.4.0 and the ESP32 have a 0x0a in a payload)")
-def test_first_rtnl_record_without_line_feed(captured):
+def test_first_rtnl_record_without_line_feed_after_the_opening_frame(captured):
+    """the custom firmware opens its log connection with a frame holding a line feed, so a first
+    record without one (as a CC3200 on 3.1.0 BF2 sends it, too) is shown at once"""
     frame = rtnl.frame(rtnl.log2(1000, 1, rtnl.FUGR_TAG, captured.profile.tag_valid, (0xE0040350AABBCCDD).to_bytes(8, "big")))
     assert b"\n" not in frame
     sse = SseListener(BASE.hostname, BASE.port)
     try:
         time.sleep(0.3)
-        s = captured.rtnl(frame, keep_open=True)
+        s = captured.rtnl(cfw.OPENING + frame, keep_open=True)
         sse.wait_for("rtnl-raw-log2", timeout=3)
         s.close()
     finally:

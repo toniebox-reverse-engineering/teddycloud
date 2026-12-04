@@ -17,10 +17,14 @@
 #include "server_helpers.h"
 #include "toniebox_state.h"
 #include "str_ext.h"
+#include "cfw.h"
 
 #include "proto/toniebox.pb.rtnl.pb-c.h"
 
-error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+/* receive timeout while a log connection is served here, so that commands go out in time */
+#define RTNL_POLL_TIMEOUT 200
+
+static error_t rtnlParse(HttpConnection *connection, client_ctx_t *client_ctx)
 {
     char_t *buffer = connection->buffer;
     size_t size = connection->response.contentLength;
@@ -30,6 +34,7 @@ error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *
     mqtt_sendBoxEvent("LastSeen", current_time, client_ctx);
 
     size_t pos = 0;
+    bool received = false;
     do
     {
         /* check for enough data for the length header */
@@ -72,6 +77,7 @@ error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *
         pos += protoLength;
         if (rpc && (rpc->log2 || rpc->log3))
         {
+            received = true;
             rtnlEvent(connection, rpc, client_ctx);
             rtnlEventLog(connection, rpc);
             rtnlEventDump(connection, rpc, client_ctx->settings);
@@ -83,7 +89,61 @@ error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *
     connection->response.byteCount = size - pos;
     osMemmove(buffer, &buffer[pos], connection->response.byteCount);
 
+    cfw_rtnl_poll(connection, received);
+
     return NO_ERROR;
+}
+
+/* A box with the custom firmware can stay silent for long and still gets commands on its log
+   connection. Such a connection is served here with a short receive timeout instead of the
+   HTTP server's binary loop, which ends a connection after HTTP_SERVER_TIMEOUT without data. */
+static error_t rtnlServe(HttpConnection *connection, client_ctx_t *client_ctx)
+{
+    systime_t lastData = osGetSystemTime();
+    error_t error = NO_ERROR;
+
+    socketSetTimeout(connection->socket, RTNL_POLL_TIMEOUT);
+    while (error == NO_ERROR)
+    {
+        size_t pos = connection->response.byteCount;
+        size_t length = 0;
+        if (pos >= HTTP_SERVER_BUFFER_SIZE)
+        {
+            error = ERROR_BUFFER_OVERFLOW;
+            break;
+        }
+        error = httpReceive(connection, &connection->buffer[pos], HTTP_SERVER_BUFFER_SIZE - pos, &length, 0);
+        if (error == NO_ERROR && length > 0)
+        {
+            lastData = osGetSystemTime();
+            connection->response.contentLength = pos + length;
+            error = rtnlParse(connection, client_ctx);
+        }
+        else if (error == NO_ERROR || error == ERROR_TIMEOUT)
+        {
+            if (error == NO_ERROR)
+            {
+                osDelayTask(RTNL_POLL_TIMEOUT);
+            }
+            error = NO_ERROR;
+            if (!cfw_rtnl_idle(connection) && timeCompare(osGetSystemTime(), lastData + HTTP_SERVER_TIMEOUT) >= 0)
+            {
+                error = ERROR_TIMEOUT;
+            }
+        }
+    }
+    socketSetTimeout(connection->socket, HTTP_SERVER_TIMEOUT);
+    return error;
+}
+
+error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    error_t error = rtnlParse(connection, client_ctx);
+    if (error != NO_ERROR || !cfw_rtnl_idle(connection))
+    {
+        return error;
+    }
+    return rtnlServe(connection, client_ctx);
 }
 
 int32_t read_little_endian32(const uint8_t *buf)
@@ -103,7 +163,8 @@ int32_t read_big_endian32(const uint8_t *buf)
 
 int64_t read_big_endian64(const uint8_t *buf)
 {
-    return ((int64_t)read_big_endian32(buf)) | (((uint64_t)read_big_endian32(&buf[4])) << 32);
+    /* the low half unsigned: a half from 0x80000000 on must not fill the high half with ones */
+    return (int64_t)((uint64_t)(uint32_t)read_big_endian32(buf) | ((uint64_t)(uint32_t)read_big_endian32(&buf[4]) << 32));
 }
 
 /* field6 is a protobuf bytes field: protobuf-c neither pads it to any size nor
@@ -285,6 +346,8 @@ void rtnlEvent(HttpConnection *connection, TonieRtnlRPC *rpc, client_ctx_t *clie
     if (rpc->log2)
     {
         char str_buf[33];
+
+        cfw_rtnl_record(client_ctx, rpc->log2);
 
         if (rpc->log2->function_group == RTNL2_FUGR_TAG && rpc->log2->field6.len >= 8)
         {

@@ -64,6 +64,7 @@ typedef struct
     bool_t authenticated;
     pcaplog_t pcap_data;
     bool api_access_only;
+    bool newConnection;
 } http_connection_private_t;
 
 #define CONTENT_LENGTH_MAX (INT32_MAX)
