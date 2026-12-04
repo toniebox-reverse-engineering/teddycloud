@@ -65,6 +65,15 @@ static error_t send_message(HttpConnection *connection, uint_t statusCode, const
     return send_json(connection, json, statusCode);
 }
 
+static error_t send_bytes(HttpConnection *connection, const char *contentType, uint8_t *data, size_t length)
+{
+    httpInitResponseHeader(connection);
+    connection->response.contentType = contentType;
+    connection->response.contentLength = length;
+    connection->response.statusCode = 200;
+    return httpWriteResponse(connection, data, length, true);
+}
+
 /* the API with cfw.enabled off: as without CFW support, nothing is read or written (a body left unread
    ends the connection) */
 static error_t send_disabled(HttpConnection *connection)
@@ -471,11 +480,53 @@ error_t handleApiCfwBattery(HttpConnection *connection, const char_t *uri, const
     {
         return send_message(connection, 404, "no battery log for this box");
     }
-    httpInitResponseHeader(connection);
-    connection->response.contentType = "text/csv";
-    connection->response.contentLength = length;
-    connection->response.statusCode = 200;
-    return httpWriteResponse(connection, data, length, true);
+    return send_bytes(connection, "text/csv", data, length);
+}
+
+/* the release package of a CC3200 image, from which the web UI installs a box (preloader, card tree) */
+error_t handleApiCfwFirmwarePackage(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    if (!get_settings()->cfw.enabled)
+    {
+        return send_disabled(connection);
+    }
+    char build[16] = "";
+    if (!queryGet(queryString, "build", build, sizeof(build)))
+    {
+        return send_message(connection, 400, "build missing");
+    }
+    char *path = cfw_firmware_package((uint32_t)strtoul(build, NULL, 10));
+    size_t length = 0;
+    uint8_t *data = path ? cfw_read_file(path, CFW_PACKAGE_MAX, &length) : NULL;
+    osFreeMem(path);
+    if (data == NULL)
+    {
+        return send_message(connection, 404, "no release package with a card tree for this build");
+    }
+    return send_bytes(connection, "application/zip", data, length);
+}
+
+/* an ESP32 image with the server block filled in, which the web UI writes into an app slot of a box
+   it sets up */
+error_t handleApiCfwFirmwareEsp32Image(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    if (!get_settings()->cfw.enabled)
+    {
+        return send_disabled(connection);
+    }
+    char build[16] = "";
+    char host[CFW_HOST_PORT_MAX] = "";
+    size_t length = 0;
+    uint8_t *data = NULL;
+    if (queryGet(queryString, "build", build, sizeof(build)) && queryGet(queryString, "host", host, sizeof(host)))
+    {
+        data = cfw_firmware_esp32_image((uint32_t)strtoul(build, NULL, 10), host, &length);
+    }
+    if (data == NULL)
+    {
+        return send_message(connection, 404, "no ESP32 image of this build, or the host cannot go into its server block");
+    }
+    return send_bytes(connection, "application/octet-stream", data, length);
 }
 
 error_t handleApiCfwTags(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
@@ -849,6 +900,22 @@ error_t handleApiCfwStatus(HttpConnection *connection, const char_t *uri, const 
     return send_json(connection, json, 200);
 }
 
+/* the host under which the boxes reach this server (Host header of the last box request), empty
+   while no box has asked since the start */
+error_t handleApiCfwBoxHost(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    if (!get_settings()->cfw.enabled)
+    {
+        return send_disabled(connection);
+    }
+    char host[CFW_HOST_PORT_MAX];
+    cfw_box_host_get(host, sizeof(host));
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "host", host);
+    cJSON_AddNumberToObject(json, "apiPort", get_settings()->core.https_api_port);
+    return send_json(connection, json, 200);
+}
+
 static cJSON *image_json(const cfw_image_t *image)
 {
     cJSON *entry = cJSON_CreateObject();
@@ -868,6 +935,10 @@ static cJSON *image_json(const cfw_image_t *image)
     cJSON_AddNumberToObject(entry, "page", image->page);
     cJSON_AddStringToObject(entry, "pageLabel", image->pageLabel);
     cJSON_AddStringToObject(entry, "pageRequires", image->pageRequires);
+    bool cc3200 = !image->original && osStrcmp(image->platform, CFW_PLATFORM_CC3200) == 0;
+    char *package = cc3200 ? cfw_firmware_package(image->build) : NULL;
+    cJSON_AddBoolToObject(entry, "package", package != NULL);
+    osFreeMem(package);
     return entry;
 }
 

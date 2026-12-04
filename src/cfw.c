@@ -670,6 +670,28 @@ void cfw_box_seen(settings_t *settings, uint32_t build, uint32_t cfwBuild)
     cfw_unlock();
 }
 
+static char box_host[CFW_HOST_PORT_MAX];
+
+void cfw_box_host_seen(const char *host)
+{
+    if (host == NULL || host[0] == '\0' || osStrlen(host) >= sizeof(box_host))
+    {
+        return;
+    }
+    cfw_lock();
+    osStrncpy(box_host, host, sizeof(box_host) - 1);
+    box_host[sizeof(box_host) - 1] = '\0';
+    cfw_unlock();
+}
+
+void cfw_box_host_get(char *host, size_t size)
+{
+    cfw_lock();
+    osStrncpy(host, box_host, size - 1);
+    host[size - 1] = '\0';
+    cfw_unlock();
+}
+
 void cfw_box_save(cfw_box_t *box)
 {
     cJSON *json = cJSON_CreateObject();

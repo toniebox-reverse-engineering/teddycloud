@@ -47,12 +47,13 @@ REPO = Path(__file__).resolve().parents[2]
 EVENT_NOTICE = REPO / "contrib" / "data" / "www" / "cfw" / "event-notice-en.taf"
 
 
-def api(method, path, body=None, headers=None):
+def api(method, path, body=None, headers=None, decode=True):
     conn = http.client.HTTPConnection(BASE.hostname, BASE.port, timeout=30)
     try:
         conn.request(method, path, json.dumps(body) if isinstance(body, dict) else body, headers or {})
         resp = conn.getresponse()
-        return resp.status, resp.read().decode(errors="replace")
+        data = resp.read()
+        return resp.status, data.decode(errors="replace") if decode else data
     finally:
         conn.close()
 
@@ -193,6 +194,29 @@ def test_hello_answer_is_recorded(box, start):
     send_hello(box, start)
     entry = box_entry(box)
     assert entry["helloValid"] and entry["capabilities"] == CAPS_ALL
+
+
+def test_box_host_is_offered_for_a_new_box(box):
+    # the address the boxes use, for the server line of a new box's card
+    freshness(box)
+    status, data = api_json("GET", "/api/cfw/boxHost")
+    assert status == 200 and data["host"] == box.host, data
+    assert data["apiPort"] > 0
+
+
+def test_long_box_host_is_offered_whole(box):
+    host = "toniebox." + "a" * 40 + ".example:8443"
+    sock = box.connect()
+    try:
+        sock.sendall((f"GET /v1/time HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {box.user_agent}\r\n"
+                      f"X-CFW-Build: {BUILD}\r\nConnection: close\r\n\r\n").encode())
+        assert b" 200 " in sock.recv(65536)
+    finally:
+        sock.close()
+    try:
+        assert api_json("GET", "/api/cfw/boxHost")[1]["host"] == host
+    finally:
+        assert box.request("GET", "/v1/time")[0] == 200
 
 
 def test_requests_only_the_cfw_sends_stay_here(box):
@@ -1161,6 +1185,15 @@ def test_esp32_install_through_the_original_firmware():
         esp.close()
 
 
+def test_esp32_image_for_the_setup_in_the_browser():
+    """an ESP32 image as it goes into an app slot, with the server block the web UI asks for"""
+    status, body = api("GET", f"/api/cfw/firmware/esp32Image?build={BUILD + 50}&host=tc.local:8443", decode=False)
+    assert status == 200 and cfw.esp32_server_block(body) == ("tc.local", 8443)
+    assert hashlib.sha256(body[:-32]).digest() == body[-32:]
+    assert api("GET", f"/api/cfw/firmware/esp32Image?build={BUILD + 50}&host=prod.de0.tonies.de")[0] == 404
+    assert api("GET", f"/api/cfw/firmware/esp32Image?build={BUILD + 35}&host=tc.local")[0] == 404
+
+
 def test_esp32_platform_survives_a_settings_reload():
     """the platform of an ESP32 box that has not asked since the settings were written and reloaded (which
     resets the platform taken from the User-Agent) stays ESP32: its images stay assignable"""
@@ -1338,6 +1371,25 @@ def test_package_brings_its_images_and_page():
     finally:
         for build, platform in builds:
             api("POST", "/api/cfw/firmware/delete", {"build": build, "platform": platform})
+
+
+def test_package_with_a_card_tree_is_kept_for_the_browser():
+    """kept for the installation in the browser, beside the CC3200 image only; a package without a card tree
+    is not kept"""
+    build = BUILD + 600
+    package = cfw.release_package({"cc3200/ng-cfw.bin": cfw.slot_image(build), "cc3200/card/revvox/boot/ng-cfw1.bin": cfw.slot_image(build),
+                                   "esp32/toniebox-cfw-esp32.bin": cfw.esp32_image(build)})
+    try:
+        assert upload(package, "beta")[0] == 200
+        assert upload(cfw.release_package({"cc3200/ng-cfw.bin": cfw.slot_image(build + 1)}), "beta")[0] == 200
+        assert library_entry(build, "cc3200")["package"] and not library_entry(build, "esp32")["package"]
+        status, body = api("GET", f"/api/cfw/firmware/package?build={build}", decode=False)
+        assert status == 200 and body == package
+        assert not library_entry(build + 1)["package"]
+        assert api("GET", f"/api/cfw/firmware/package?build={build + 1}")[0] == 404
+    finally:
+        for image_build, platform in ((build, "cc3200"), (build, "esp32"), (build + 1, "cc3200")):
+            api("POST", "/api/cfw/firmware/delete", {"build": image_build, "platform": platform})
 
 
 def test_item_7_serves_the_page_of_the_running_firmware():

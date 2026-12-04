@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 #include "path.h"
 #include "path_ext.h"
@@ -1300,20 +1301,69 @@ error_t file_save_end_cert(void *in_ctx)
     return NO_ERROR;
 }
 
+/* the first box set up by its MAC: its certificates also become the default ones, which the server uses
+   towards the cloud */
+static void file_copy_default_certs(const char *macPath)
+{
+    static const char *const names[] = {"ca.der", "client.der", "private.der"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        char *from = custom_asprintf("%s%c%s", macPath, PATH_SEPARATOR, names[i]);
+        char *to = custom_asprintf("%s%c%s", get_settings()->internal.certdirfull, PATH_SEPARATOR, names[i]);
+        if (fsFileExists(from) && !fsFileExists(to) && fsCopyFile(from, to, false) == NO_ERROR)
+        {
+            osChmodOwnerOnly(to);
+        }
+        osFreeMem(from);
+        osFreeMem(to);
+    }
+}
+
+static bool_t valid_mac(const char *mac)
+{
+    if (osStrlen(mac) != 12)
+    {
+        return FALSE;
+    }
+    for (size_t i = 0; i < 12; i++)
+    {
+        if (!isxdigit((unsigned char)mac[i]))
+        {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     uint_t statusCode = 500;
     char message[128] = {0};
     char overlay[16] = {0};
+    char mac[16] = {0};
+    char *macPath = NULL;
 
     if (queryGet(queryString, "overlay", overlay, sizeof(overlay)))
     {
         TRACE_DEBUG("got overlay '%s'\r\n", overlay);
     }
-    const char *rootPath = settings_get_string_ovl("internal.certdirfull", overlay);
+    /* a box that is not known yet (set up in the browser): <certdir>/<mac>, as the ESP32 extraction does */
+    bool_t byMac = queryGet(queryString, "mac", mac, sizeof(mac));
+    bool_t macValid = byMac && valid_mac(mac);
+    if (macValid)
+    {
+        osStringToLower(mac);
+        macPath = custom_asprintf("%s%c%s", get_settings()->internal.certdirfull, PATH_SEPARATOR, mac);
+    }
+    const char *rootPath = byMac ? macPath : settings_get_string_ovl("internal.certdirfull", overlay);
     error_t dirError = rootPath != NULL && !fsDirExists(rootPath) ? fsCreateDirEx(rootPath, true) : NO_ERROR;
 
-    if (rootPath == NULL)
+    if (byMac && !macValid)
+    {
+        statusCode = 400;
+        osSnprintf(message, sizeof(message), "invalid mac");
+    }
+    else if (rootPath == NULL)
     {
         statusCode = 500;
         osSnprintf(message, sizeof(message), "internal.certdirfull not set to a valid path");
@@ -1334,7 +1384,8 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
 
         cbr.multipart_start = &file_save_start_cert;
         cbr.multipart_add = &file_save_add;
-        cbr.multipart_end = &file_save_end_cert;
+        /* by MAC the files only land in the box's directory; the settings follow when the box connects */
+        cbr.multipart_end = byMac ? &file_save_end : &file_save_end_cert;
 
         ctx.root_path = rootPath;
         ctx.overlay = overlay;
@@ -1344,6 +1395,10 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
         case NO_ERROR:
             statusCode = 200;
             osSnprintf(message, sizeof(message), "OK");
+            if (byMac)
+            {
+                file_copy_default_certs(macPath);
+            }
             break;
         default:
             statusCode = 500;
@@ -1351,6 +1406,7 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
         }
     }
 
+    osFreeMem(macPath);
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
     connection->response.statusCode = statusCode;
 
@@ -1424,6 +1480,25 @@ error_t file_save_end_suffix(void *in_ctx)
     ctx->file = NULL;
 
     return NO_ERROR;
+}
+
+/* the HackieboxNG bootloader release for the setup of a CC3200 box in the web UI, also without CFW support */
+error_t handleApiCc3200Bootloader(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    char message[256] = "";
+    size_t length = 0;
+    uint8_t *data = cfw_cc3200_bootloader(&length, message, sizeof(message));
+    if (data == NULL)
+    {
+        httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
+        connection->response.statusCode = 502;
+        return httpWriteResponseString(connection, message, false);
+    }
+    httpInitResponseHeader(connection);
+    connection->response.contentType = "application/zip";
+    connection->response.contentLength = length;
+    connection->response.statusCode = 200;
+    return httpWriteResponse(connection, data, length, true);
 }
 
 error_t handleApiGetCaDer(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)

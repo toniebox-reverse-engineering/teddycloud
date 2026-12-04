@@ -36,12 +36,20 @@ bool cfw_event_content(HttpConnection *connection, const char_t *uri, client_ctx
    and its build; a request without it comes from the original firmware, whose build is
    that of its User-Agent (build, TB/, 0: none) */
 void cfw_box_seen(settings_t *settings, uint32_t build, uint32_t cfwBuild);
+/* the Host header of the last accepted box request: the name or address under which the boxes reach
+   this server, offered when a new box is set up (behind a reverse proxy the web address differs) */
+void cfw_box_host_seen(const char *host);
+void cfw_box_host_get(char *host, size_t size);
 /* queues a remote command for the box (CFW_CMD_*), from the API or MQTT; the HTTP status of the
    outcome (200 queued, 409 switched off or not connected, 429 queue full) with its text in message */
 uint_t cfw_remote_send(settings_t *settings, uint8_t command, const uint8_t *args, size_t argsLength, char *message, size_t messageSize);
 bool cfw_ota_request(HttpConnection *connection, const char_t *uri, client_ctx_t *client_ctx, uint32_t fileId, uint32_t currentVersion, error_t *result);
+/* the newest HackieboxNG release (zip) for the setup of a CC3200 box, kept in the firmware directory and
+   fetched from GitHub at most once a day; NULL with message when there is none */
+uint8_t *cfw_cc3200_bootloader(size_t *length, char *message, size_t messageSize);
 
 error_t handleApiCfwBoxes(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
+error_t handleApiCfwBoxHost(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwTags(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwTagGet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwTagSet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
@@ -50,6 +58,8 @@ error_t handleApiCfwStatus(HttpConnection *connection, const char_t *uri, const 
 error_t handleApiCfwResume(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwResumeChoose(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwBattery(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
+error_t handleApiCfwFirmwarePackage(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
+error_t handleApiCfwFirmwareEsp32Image(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwFirmwareList(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwFirmwareUpload(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 error_t handleApiCfwFirmwareEdit(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
