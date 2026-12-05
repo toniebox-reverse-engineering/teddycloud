@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-POST /api/settings/set answers with its result ("OK" or "ERROR"). The response was sent with
+POST /api/settings/set answers with its result ("OK", or an error status with the reason). The response was sent with
 Content-Length 0, so clients always received an empty body, and an unknown setting was reported as
 success. Clients could not tell success from failure.
 
@@ -28,7 +28,7 @@ class SettingsSet(Base):
         self.assertEqual(post("/api/settings/set/toniebox.max_vol_spk", b"2"), (200, b"OK"))
 
     def test_error_is_in_the_body(self):
-        self.assertEqual(post("/api/settings/set/does.not.exist", b"1"), (200, b"ERROR"))
+        self.assertEqual(post("/api/settings/set/does.not.exist", b"1"), (404, b"unknown setting"))
 
 
 if __name__ == "__main__":

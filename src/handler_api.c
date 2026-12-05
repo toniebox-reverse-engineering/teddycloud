@@ -1,3 +1,4 @@
+#include <ctype.h>
 
 #include "error_text.h"
 #include <sys/types.h>
@@ -15,6 +16,7 @@
 #include "handler.h"
 #include "handler_api.h"
 #include "http/mime.h"
+#include "cfw.h"
 #include "handler_cloud.h"
 #include "settings.h"
 #include "stats.h"
@@ -290,6 +292,39 @@ error_t handleApiAssignUnknown(HttpConnection *connection, const char_t *uri, co
     return httpOkResponse(connection);
 }
 
+/* "0=On|1=Off" -> "values": [{"value": 0, "label": "On"}, ...] */
+static void settings_add_values_json(cJSON *jsonEntry, const char *values)
+{
+    cJSON *jsonValues = cJSON_AddArrayToObject(jsonEntry, "values");
+    char *list = osAllocMem(osStrlen(values) + 1);
+    if (jsonValues == NULL || list == NULL)
+    {
+        osFreeMem(list);
+        return;
+    }
+    osStrcpy(list, values);
+
+    for (char *item = list; item != NULL;)
+    {
+        char *next = osStrchr(item, '|');
+        if (next != NULL)
+        {
+            *next++ = '\0';
+        }
+        char *sep = osStrchr(item, '=');
+        if (sep != NULL)
+        {
+            *sep = '\0';
+            cJSON *jsonValue = cJSON_CreateObject();
+            cJSON_AddNumberToObject(jsonValue, "value", strtol(item, NULL, 10));
+            cJSON_AddStringToObject(jsonValue, "label", sep + 1);
+            cJSON_AddItemToArray(jsonValues, jsonValue);
+        }
+        item = next;
+    }
+    osFreeMem(list);
+}
+
 error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     cJSON *json = cJSON_CreateObject();
@@ -372,6 +407,10 @@ error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const c
             cJSON_AddNumberToObject(jsonEntry, "valueInit", opt->init.unsigned_value);
             cJSON_AddNumberToObject(jsonEntry, "min", opt->min.unsigned_value);
             cJSON_AddNumberToObject(jsonEntry, "max", opt->max.unsigned_value);
+            if (opt->values != NULL)
+            {
+                settings_add_values_json(jsonEntry, opt->values);
+            }
             break;
         case TYPE_SIGNED:
             cJSON_AddStringToObject(jsonEntry, "type", "int");
@@ -569,8 +608,8 @@ static void apply_setting(const char *item, uint8_t settingsId, bool derive_dirs
 
 error_t handleApiSettingsSet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
-    char response[256];
-    osSprintf(response, "ERROR");
+    const char *response = "invalid value";
+    uint_t statusCode = 400;
     const char *item = &uri[18];
 
     char_t data[BODY_BUFFER_SIZE];
@@ -605,22 +644,25 @@ error_t handleApiSettingsSet(HttpConnection *connection, const char_t *uri, cons
             TRACE_DEBUG("got overlay '%s'\r\n", overlay);
         }
 
-        bool success = false;
-        if (size > 0)
+        /* an empty value is valid for a text setting only */
+        setting_item_t *opt = settings_get_by_name_ovl(item, overlay);
+        if (opt == NULL)
         {
-            success = settings_set_by_string_ovl(item, data, overlay);
+            response = "unknown setting";
+            statusCode = 404;
         }
-
-        if (success)
+        else if ((size > 0 || opt->type == TYPE_STRING) && settings_set_by_string_ovl(item, data, overlay))
         {
             uint8_t settingsId = get_overlay_id(overlay);
             apply_setting(item, settingsId, settingsId > 0);
-            osStrcpy(response, "OK");
+            response = "OK";
+            statusCode = 200;
         }
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(response));
-    return httpWriteResponseString(connection, response, false);
+    connection->response.statusCode = statusCode;
+    return httpWriteResponseString(connection, (char_t *)response, false);
 }
 error_t handleApiSettingsReset(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
@@ -1264,12 +1306,32 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
     uint_t statusCode = 500;
     char message[128] = {0};
     char overlay[16] = {0};
+    char mac[16] = {0};
+    char *macPath = NULL;
 
     if (queryGet(queryString, "overlay", overlay, sizeof(overlay)))
     {
         TRACE_DEBUG("got overlay '%s'\r\n", overlay);
     }
-    const char *rootPath = settings_get_string_ovl("internal.certdirfull", overlay);
+    /* a box that is not known yet (set up in the browser): <certdir>/<mac>, as the ESP32 extraction does */
+    bool_t byMac = queryGet(queryString, "mac", mac, sizeof(mac));
+    bool_t macValid = byMac && osStrlen(mac) == 12;
+    for (size_t i = 0; macValid && i < 12; i++)
+    {
+        macValid = isxdigit((unsigned char)mac[i]) != 0;
+    }
+    if (byMac && !macValid)
+    {
+        httpPrepareHeader(connection, "text/plain; charset=utf-8", 11);
+        connection->response.statusCode = 400;
+        return httpWriteResponseString(connection, "invalid mac", false);
+    }
+    if (byMac)
+    {
+        osStringToLower(mac);
+        macPath = custom_asprintf("%s%c%s", get_settings()->internal.certdirfull, PATH_SEPARATOR, mac);
+    }
+    const char *rootPath = byMac ? macPath : settings_get_string_ovl("internal.certdirfull", overlay);
     error_t dirError = rootPath != NULL && !fsDirExists(rootPath) ? fsCreateDirEx(rootPath, true) : NO_ERROR;
 
     if (rootPath == NULL)
@@ -1293,7 +1355,8 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
 
         cbr.multipart_start = &file_save_start_cert;
         cbr.multipart_add = &file_save_add;
-        cbr.multipart_end = &file_save_end_cert;
+        /* by MAC the files only land in the box's directory; the settings follow when the box connects */
+        cbr.multipart_end = byMac ? &file_save_end : &file_save_end_cert;
 
         ctx.root_path = rootPath;
         ctx.overlay = overlay;
@@ -1303,6 +1366,19 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
         case NO_ERROR:
             statusCode = 200;
             osSnprintf(message, sizeof(message), "OK");
+            /* the first box: its certificates also become the default ones, which the server uses towards the cloud */
+            for (size_t i = 0; byMac && i < 3; i++)
+            {
+                static const char *const names[] = {"ca.der", "client.der", "private.der"};
+                char *from = custom_asprintf("%s%c%s", macPath, PATH_SEPARATOR, names[i]);
+                char *to = custom_asprintf("%s%c%s", get_settings()->internal.certdirfull, PATH_SEPARATOR, names[i]);
+                if (fsFileExists(from) && !fsFileExists(to) && fsCopyFile(from, to, false) == NO_ERROR)
+                {
+                    osChmodOwnerOnly(to);
+                }
+                osFreeMem(from);
+                osFreeMem(to);
+            }
             break;
         default:
             statusCode = 500;
@@ -1310,6 +1386,7 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
         }
     }
 
+    osFreeMem(macPath);
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
     connection->response.statusCode = statusCode;
 
@@ -1383,6 +1460,27 @@ error_t file_save_end_suffix(void *in_ctx)
     ctx->file = NULL;
 
     return NO_ERROR;
+}
+
+/* the HackieboxNG bootloader release for the setup of a CC3200 box in the web UI, also without CFW support */
+error_t handleApiCc3200Bootloader(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    char message[256] = "";
+    size_t length = 0;
+    uint8_t *data = cfw_cc3200_bootloader(&length, message, sizeof(message));
+    if (data == NULL)
+    {
+        httpInitResponseHeader(connection);
+        connection->response.contentType = "text/plain";
+        connection->response.contentLength = osStrlen(message);
+        connection->response.statusCode = 502;
+        return httpWriteResponseString(connection, message, false);
+    }
+    httpInitResponseHeader(connection);
+    connection->response.contentType = "application/zip";
+    connection->response.contentLength = length;
+    connection->response.statusCode = 200;
+    return httpWriteResponse(connection, data, length, true);
 }
 
 error_t handleApiGetCaDer(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
@@ -5125,6 +5223,19 @@ error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client
                 addToniesJsonInfoJson(item2, contentJson._source_model, jsonSourceInfo);
                 cJSON *tonieInfoCopy = cJSON_DetachItemFromObject(jsonSourceInfo, "tonieInfo");
                 cJSON_AddItemToObject(jsonEntry, "sourceInfo", tonieInfoCopy);
+            }
+            if (cfw_tag_is_event_ruid(client_ctx->settings, ruid))
+            {
+                /* an event tag plays no content: the event tag picture instead of that of the content */
+                cJSON_DeleteItemFromObject(jsonEntry, "sourceInfo");
+                cJSON *jsonSourceInfo = cJSON_CreateObject();
+                addToniesJsonInfoJson(NULL, "", jsonSourceInfo);
+                cJSON *eventInfo = cJSON_DetachItemFromObject(jsonSourceInfo, "tonieInfo");
+                cJSON_Delete(jsonSourceInfo);
+                cJSON_ReplaceItemInObject(eventInfo, "series", cJSON_CreateString("Event-Tag"));
+                cJSON_ReplaceItemInObject(eventInfo, "picture", cJSON_CreateString(client_ctx->settings->cfw.event_image));
+                cJSON_AddItemToObject(jsonEntry, "sourceInfo", eventInfo);
+                cJSON_AddBoolToObject(jsonEntry, "cfwEvent", true);
             }
 
             if (cJSON_IsArray(jsonTarget))

@@ -20,6 +20,7 @@
 #include "handler_cloud.h"        // for handleCloudClaim, handleCloudConte...
 #include "handler_reverse.h"      // for handleReverse
 #include "handler_rtnl.h"         // for handleRtnl
+#include "cfw.h"                  // for cfw_init, handleApiCfw...
 #include "handler_security_mit.h" // for handleSecMitRobotsTxt, checkSecMit...
 #include "handler_sse.h"          // for handleApiSse, sse_init
 #include "handler_web_auth.h"     // for web_auth_init, web_auth_requires_login
@@ -140,6 +141,7 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/dirCreate", SERTY_WEB, &handleApiDirectoryCreate},
     {REQ_POST, "/api/uploadCert", SERTY_WEB, &handleApiUploadCert},
     {REQ_GET, "/api/getFile/ca.der", SERTY_WEB, &handleApiGetCaDer},
+    {REQ_GET, "/api/cc3200/bootloader", SERTY_WEB, &handleApiCc3200Bootloader},
     {REQ_GET, "/api/getFile/c2.der", SERTY_WEB, &handleApiGetCaDer},
     {REQ_POST, "/api/esp32/uploadFirmware", SERTY_WEB, &handleApiESP32UploadFirmware},
     {REQ_POST, "/api/esp32/extractCerts", SERTY_WEB, &handleApiESP32ExtractCerts},
@@ -166,6 +168,26 @@ request_type_t request_paths[] = {
     {REQ_GET, "/api/getTagIndex", SERTY_WEB, &handleApiTagIndex},
     {REQ_GET, "/api/getTagInfo", SERTY_WEB, &handleApiTagInfo},
     {REQ_GET, "/api/getBoxes", SERTY_WEB, &handleApiGetBoxes},
+    /* custom firmware (CFW) */
+    {REQ_GET, "/api/cfw/boxes", SERTY_WEB, &handleApiCfwBoxes},
+    {REQ_GET, "/api/cfw/tags", SERTY_WEB, &handleApiCfwTags},
+    {REQ_GET, "/api/cfw/tag", SERTY_WEB, &handleApiCfwTagGet},
+    {REQ_POST, "/api/cfw/tag", SERTY_WEB, &handleApiCfwTagSet},
+    {REQ_POST, "/api/cfw/remote", SERTY_WEB, &handleApiCfwRemote},
+    {REQ_GET, "/api/cfw/status", SERTY_WEB, &handleApiCfwStatus},
+    {REQ_GET, "/api/cfw/boxHost", SERTY_WEB, &handleApiCfwBoxHost},
+    {REQ_GET, "/api/cfw/battery", SERTY_WEB, &handleApiCfwBattery},
+    {REQ_GET, "/api/cfw/resume", SERTY_WEB, &handleApiCfwResume},
+    {REQ_POST, "/api/cfw/resume/choose", SERTY_WEB, &handleApiCfwResumeChoose},
+    {REQ_POST, "/api/cfw/firmware/upload", SERTY_WEB, &handleApiCfwFirmwareUpload},
+    {REQ_POST, "/api/cfw/firmware/edit", SERTY_WEB, &handleApiCfwFirmwareEdit},
+    {REQ_POST, "/api/cfw/firmware/delete", SERTY_WEB, &handleApiCfwFirmwareDelete},
+    {REQ_POST, "/api/cfw/firmware/githubDownload", SERTY_WEB, &handleApiCfwFirmwareGithubDownload},
+    {REQ_POST, "/api/cfw/firmware/github", SERTY_WEB, &handleApiCfwFirmwareGithub},
+    {REQ_GET, "/api/cfw/firmware/package", SERTY_WEB, &handleApiCfwFirmwarePackage},
+    {REQ_GET, "/api/cfw/firmware/esp32Image", SERTY_WEB, &handleApiCfwFirmwareEsp32Image},
+    {REQ_GET, "/api/cfw/firmware", SERTY_WEB, &handleApiCfwFirmwareList},
+    {REQ_POST, "/api/cfw/deliver", SERTY_WEB, &handleApiCfwDeliver},
     {REQ_POST, "/api/assignUnknown", SERTY_WEB, &handleApiAssignUnknown},
     {REQ_GET, "/api/settings/getIndex", SERTY_WEB, &handleApiGetIndex},
     {REQ_GET, "/api/settings/get/", SERTY_WEB, &handleApiSettingsGet},
@@ -357,6 +379,10 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
 
     TRACE_DEBUG(" >> client requested '%s' via %s \n", uri, connection->request.method);
 
+    /* the request of a box, for the CFW support once the box is accepted */
+    bool cfwSeen = false;
+    uint32_t cfwSeenBuild = 0;
+
     mutex_lock(MUTEX_CLIENT_CTX);
     client_ctx_t *client_ctx = &connection->private.client_ctx;
     osMemset(client_ctx, 0x00, sizeof(client_ctx_t));
@@ -515,6 +541,8 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
                     TRACE_INFO_RESUME(", ESPFW=%s", fwEsp);
                 }
                 TRACE_INFO_RESUME("\r\n");
+                cfwSeen = true;
+                cfwSeenBuild = (uint32_t)fwVersionTime;
 
                 firmware_info->uaVersionFirmware = fwVersionTime;
                 firmware_info->uaVersionServicePack = spVersionTime;
@@ -569,6 +597,14 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
                 error = handleSecMitLock(connection, uri, connection->request.queryString, client_ctx);
                 break;
             }
+        }
+
+        if (cfwSeen)
+        {
+            cfw_box_seen_request(client_ctx->settings, cfwSeenBuild, connection->request.cfwBuild);
+            cfw_box_seen_platform(client_ctx->settings);
+            cfw_box_host_seen(connection->request.host);
+            cfwSeen = false;
         }
 
         if (!connection->private.api_access_only && !osStrcasecmp(connection->request.method, "OPTIONS"))
@@ -668,6 +704,7 @@ error_t httpServerWebRequestCallback(HttpConnection *connection, const char_t *u
 {
     return httpServerRequestCallback(connection, uri, false);
 }
+
 error_t httpServerAPIRequestCallback(HttpConnection *connection, const char_t *uri)
 {
     return httpServerRequestCallback(connection, uri, true);
@@ -846,6 +883,7 @@ error_t httpServerTlsInitCallback(HttpConnection *connection, TlsContext *tlsCon
 error_t httpServerBoxTlsInitCallback(HttpConnection *connection, TlsContext *tlsContext)
 {
     settings_t *settings = get_settings(); // Overlay is currently unknown and settings in the context empty
+    connection->private.newConnection = true;
     TlsClientAuthMode authMode = TLS_CLIENT_AUTH_OPTIONAL;
     error_t error = httpServerConfigureTls(tlsContext, authMode);
 
@@ -1040,6 +1078,7 @@ void server_init(bool test)
     mqtt_server_init();
 
     tonies_init();
+    cfw_init();
     if (get_settings()->core.tonies_json_auto_update || test)
     {
         tonies_update();
@@ -1062,6 +1101,7 @@ void server_init(bool test)
             sanityChecks();
         }
         mutex_manager_loop();
+        cfw_loop();
 
         size_t openConnections = 0;
         for (size_t i = 0; i < APP_HTTP_MAX_CONNECTIONS; i++)
@@ -1127,6 +1167,7 @@ void server_init(bool test)
     }
     mqtt_server_deinit();
     tonies_waitForUpdate();
+    cfw_deinit();
     tonies_deinit();
     cache_deinit();
     mutex_manager_deinit();
