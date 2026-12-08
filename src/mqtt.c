@@ -56,6 +56,9 @@ typedef struct
 
 #define MQTT_TX_BUFFERS 512
 mqtt_tx_buffer mqtt_tx_buffers[MQTT_TX_BUFFERS];
+/* The queue as taken over by mqtt_thread for sending; only that thread uses it,
+   and it owns the topic and payload strings until they are sent. */
+static mqtt_tx_buffer mqtt_tx_sending[MQTT_TX_BUFFERS];
 
 char *mqtt_settingname_clean(const char *str)
 {
@@ -612,19 +615,26 @@ void mqtt_thread(void *arg)
             osDelayTask(retry_delay_ms);
         }
 
-        /* process buffered Tx actions */
+        /* process buffered Tx actions. A publish may run mqttTestPublishCallback
+           on this thread while it waits for the acknowledgement, and the
+           callback queues its answers through mqtt_publish, which takes
+           MUTEX_MQTT_TX_BUFFER. The mutex is not recursive, so it must not be
+           held across the publish: the queue is taken over under the lock and
+           sent without it. */
         mutex_lock(MUTEX_MQTT_TX_BUFFER);
+        osMemcpy(mqtt_tx_sending, mqtt_tx_buffers, sizeof(mqtt_tx_buffers));
+        osMemset(mqtt_tx_buffers, 0x00, sizeof(mqtt_tx_buffers));
+        mutex_unlock(MUTEX_MQTT_TX_BUFFER);
         for (int pos = 0; pos < MQTT_TX_BUFFERS; pos++)
         {
-            if (mqtt_tx_buffers[pos].used)
+            if (mqtt_tx_sending[pos].used)
             {
-                mqttClientPublish(&mqtt_context, mqtt_tx_buffers[pos].topic, mqtt_tx_buffers[pos].payload, osStrlen(mqtt_tx_buffers[pos].payload), settings_get_unsigned("mqtt.qosLevel"), false, NULL);
-                osFreeMem(mqtt_tx_buffers[pos].topic);
-                osFreeMem(mqtt_tx_buffers[pos].payload);
-                mqtt_tx_buffers[pos].used = false;
+                mqttClientPublish(&mqtt_context, mqtt_tx_sending[pos].topic, mqtt_tx_sending[pos].payload, osStrlen(mqtt_tx_sending[pos].payload), settings_get_unsigned("mqtt.qosLevel"), false, NULL);
+                osFreeMem(mqtt_tx_sending[pos].topic);
+                osFreeMem(mqtt_tx_sending[pos].payload);
+                mqtt_tx_sending[pos].used = false;
             }
         }
-        mutex_unlock(MUTEX_MQTT_TX_BUFFER);
 
         mutex_lock(MUTEX_MQTT_BOX);
         for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
