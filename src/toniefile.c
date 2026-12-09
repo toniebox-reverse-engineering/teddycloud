@@ -727,19 +727,19 @@ error_t ffmpeg_decode_audio(FILE *ffmpeg_pipe, int16_t *buffer, size_t size, siz
     return NO_ERROR;
 }
 
-error_t ffmpeg_convert(char source[99][PATH_LEN], size_t source_len, size_t *current_source, const char *target_taf, size_t skip_seconds)
+error_t ffmpeg_convert(char source[][PATH_LEN], size_t source_len, const bool_t *join, size_t *current_source, const char *target_taf, size_t skip_seconds)
 {
     bool_t active = true;
     bool_t sweep = false;
-    return ffmpeg_stream(source, source_len, current_source, target_taf, skip_seconds, &active, &sweep, false, false);
+    return ffmpeg_stream(source, source_len, join, current_source, target_taf, skip_seconds, &active, &sweep, false, false);
 }
 
-error_t ffmpeg_stream(char source[99][PATH_LEN], size_t source_len, size_t *current_source, const char *target_taf, size_t skip_seconds, bool_t *active, bool_t *sweep, bool_t append, bool_t isStream)
+error_t ffmpeg_stream(char source[][PATH_LEN], size_t source_len, const bool_t *join, size_t *current_source, const char *target_taf, size_t skip_seconds, bool_t *active, bool_t *sweep, bool_t append, bool_t isStream)
 {
     TRACE_INFO("Encode %" PRIuSIZE " sources: \r\n", source_len);
     for (size_t i = 0; i < source_len; i++)
     {
-        TRACE_INFO(" %s\r\n", source[i]);
+        TRACE_INFO(" %s%s\r\n", source[i], (join != NULL && i > 0 && join[i]) ? " (joined)" : "");
     }
     TRACE_INFO("as TAF to %s\r\n", target_taf);
     if (skip_seconds > 0)
@@ -821,7 +821,15 @@ error_t ffmpeg_stream(char source[99][PATH_LEN], size_t source_len, size_t *curr
                     error = ERROR_ABORTED;
                     break;
                 }
-                toniefile_new_chapter(taf);
+                if (join == NULL || !join[*current_source])
+                {
+                    if (toniefile_new_chapter(taf) != NO_ERROR)
+                    {
+                        /* callers check the track count up front where they can, so keep
+                           encoding into the last track like before, but say so */
+                        TRACE_WARNING("More than %d tracks, %s continues the last track\r\n", TONIEFILE_MAX_TRACKS, source[*current_source]);
+                    }
+                }
                 continue;
             }
             else
@@ -905,7 +913,7 @@ void ffmpeg_stream_task(void *param)
     }
     strncpy(source[0], ffmpeg_ctx->source, PATH_LEN - 1);
     source[0][PATH_LEN - 1] = '\0';
-    stream_ctx->error = ffmpeg_stream(source, 1, &stream_ctx->current_source, ffmpeg_ctx->targetFile, ffmpeg_ctx->skip_seconds, &stream_ctx->active, &ffmpeg_ctx->sweep, ffmpeg_ctx->append, true);
+    stream_ctx->error = ffmpeg_stream(source, 1, NULL, &stream_ctx->current_source, ffmpeg_ctx->targetFile, ffmpeg_ctx->skip_seconds, &stream_ctx->active, &ffmpeg_ctx->sweep, ffmpeg_ctx->append, true);
     osFreeMem(source);
     stream_ctx->quit = true;
     osDeleteTask((OsTaskId) OS_SELF_TASK_ID);
