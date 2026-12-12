@@ -34,6 +34,7 @@ typedef struct
 #include "mutex_manager.h"
 #include "mqtt.h"
 #include "toniebox_state.h"
+#include "cfw_mqtt.h"
 
 #define MQTT_BOX_INSTANCES 32
 t_ha_info *mqtt_get_box(client_ctx_t *client_ctx);
@@ -54,7 +55,7 @@ typedef struct
     char *payload;
 } mqtt_tx_buffer;
 
-#define MQTT_TX_BUFFERS 512
+#define MQTT_TX_BUFFERS 1024
 mqtt_tx_buffer mqtt_tx_buffers[MQTT_TX_BUFFERS];
 
 char *mqtt_settingname_clean(const char *str)
@@ -1226,7 +1227,7 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
         entity.cmd_t = "%s/CmdLed/set";
         entity.stat_t = "%s/CmdLed";
         entity.min = 0;
-        entity.max = 2;
+        entity.max = 6;
         entity.mode = "slider";
         entity.ic = "mdi:led-on";
         entity.received = mqtt_box_cmd_led_rx;
@@ -1261,19 +1262,15 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
         entity.transmit_ctx = cmd_ctx;
         ha_add(ha_box_instance, &entity);
     }
+    cfw_mqtt_add_entities(ha_box_instance, client_ctx->settings->internal.overlayNumber);
 
     return NO_ERROR;
 }
 
-t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
+static t_ha_info *mqtt_find_box_locked(const char *box_id)
 {
-    t_ha_info *ret = NULL;
-
-    const char *box_id = client_ctx->state->box.id;
-
     char *name = custom_asprintf("%s_Box_%s", settings_get_string("mqtt.topic"), box_id);
-
-    mutex_lock(MUTEX_MQTT_BOX);
+    t_ha_info *ret = NULL;
     for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
     {
         if (ha_box_instances[pos].initialized && !osStrcasecmp(name, ha_box_instances[pos].id))
@@ -1282,6 +1279,22 @@ t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
             break;
         }
     }
+    osFreeMem(name);
+    return ret;
+}
+
+t_ha_info *mqtt_find_box(const char *box_id)
+{
+    mutex_lock(MUTEX_MQTT_BOX);
+    t_ha_info *ret = mqtt_find_box_locked(box_id);
+    mutex_unlock(MUTEX_MQTT_BOX);
+    return ret;
+}
+
+t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
+{
+    mutex_lock(MUTEX_MQTT_BOX);
+    t_ha_info *ret = mqtt_find_box_locked(client_ctx->state->box.id);
     if (!ret)
     {
         for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
@@ -1298,7 +1311,6 @@ t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
         }
     }
     mutex_unlock(MUTEX_MQTT_BOX);
-    osFreeMem(name);
     return ret;
 }
 
