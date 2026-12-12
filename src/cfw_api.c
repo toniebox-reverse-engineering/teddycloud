@@ -480,6 +480,56 @@ error_t handleApiCfwBattery(HttpConnection *connection, const char_t *uri, const
     return httpWriteResponse(connection, data, length, true);
 }
 
+/* the release package of a CC3200 image, from which the web UI installs a box (preloader, card tree) */
+error_t handleApiCfwFirmwarePackage(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    if (!get_settings()->cfw.enabled)
+    {
+        return send_disabled(connection);
+    }
+    char build[16] = "";
+    char *path = queryGet(queryString, "build", build, sizeof(build)) ? cfw_firmware_package((uint32_t)strtoul(build, NULL, 10)) : NULL;
+    size_t length = 0;
+    uint8_t *data = path ? cfw_read_file(path, 16 * 1024 * 1024, &length) : NULL;
+    osFreeMem(path);
+    if (data == NULL)
+    {
+        return send_message(connection, 404, "no release package with a card tree for this build");
+    }
+    httpInitResponseHeader(connection);
+    connection->response.contentType = "application/zip";
+    connection->response.contentLength = length;
+    connection->response.statusCode = 200;
+    return httpWriteResponse(connection, data, length, true);
+}
+
+/* an ESP32 image with the server block filled in, which the web UI writes into an app slot of a box
+   it sets up */
+error_t handleApiCfwFirmwareEsp32Image(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    if (!get_settings()->cfw.enabled)
+    {
+        return send_disabled(connection);
+    }
+    char build[16] = "";
+    char host[96] = "";
+    size_t length = 0;
+    uint8_t *data = NULL;
+    if (queryGet(queryString, "build", build, sizeof(build)) && queryGet(queryString, "host", host, sizeof(host)))
+    {
+        data = cfw_firmware_esp32_image((uint32_t)strtoul(build, NULL, 10), host, &length);
+    }
+    if (data == NULL)
+    {
+        return send_message(connection, 404, "no ESP32 image of this build, or the host cannot go into its server block");
+    }
+    httpInitResponseHeader(connection);
+    connection->response.contentType = "application/octet-stream";
+    connection->response.contentLength = length;
+    connection->response.statusCode = 200;
+    return httpWriteResponse(connection, data, length, true);
+}
+
 error_t handleApiCfwTags(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     if (!get_settings()->cfw.enabled)
@@ -860,6 +910,22 @@ error_t handleApiCfwStatus(HttpConnection *connection, const char_t *uri, const 
     return send_json(connection, json, 200);
 }
 
+/* the host under which the boxes reach this server (Host header of the last box request), empty
+   while no box has asked since the start */
+error_t handleApiCfwBoxHost(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    if (!get_settings()->cfw.enabled)
+    {
+        return send_disabled(connection);
+    }
+    char host[96];
+    cfw_box_host_get(host, sizeof(host));
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "host", host);
+    cJSON_AddNumberToObject(json, "apiPort", get_settings()->core.https_api_port);
+    return send_json(connection, json, 200);
+}
+
 static cJSON *image_json(const cfw_image_t *image)
 {
     cJSON *entry = cJSON_CreateObject();
@@ -879,6 +945,9 @@ static cJSON *image_json(const cfw_image_t *image)
     cJSON_AddNumberToObject(entry, "page", image->page);
     cJSON_AddStringToObject(entry, "pageLabel", image->pageLabel);
     cJSON_AddStringToObject(entry, "pageRequires", image->pageRequires);
+    char *package = image->original ? NULL : cfw_firmware_package(image->build);
+    cJSON_AddBoolToObject(entry, "package", package != NULL && osStrcmp(image->platform, CFW_PLATFORM_CC3200) == 0);
+    osFreeMem(package);
     return entry;
 }
 

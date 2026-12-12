@@ -141,6 +141,7 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/dirCreate", SERTY_WEB, &handleApiDirectoryCreate},
     {REQ_POST, "/api/uploadCert", SERTY_WEB, &handleApiUploadCert},
     {REQ_GET, "/api/getFile/ca.der", SERTY_WEB, &handleApiGetCaDer},
+    {REQ_GET, "/api/cc3200/bootloader", SERTY_WEB, &handleApiCc3200Bootloader},
     {REQ_GET, "/api/getFile/c2.der", SERTY_WEB, &handleApiGetCaDer},
     {REQ_POST, "/api/esp32/uploadFirmware", SERTY_WEB, &handleApiESP32UploadFirmware},
     {REQ_POST, "/api/esp32/extractCerts", SERTY_WEB, &handleApiESP32ExtractCerts},
@@ -174,6 +175,7 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/cfw/tag", SERTY_WEB, &handleApiCfwTagSet},
     {REQ_POST, "/api/cfw/remote", SERTY_WEB, &handleApiCfwRemote},
     {REQ_GET, "/api/cfw/status", SERTY_WEB, &handleApiCfwStatus},
+    {REQ_GET, "/api/cfw/boxHost", SERTY_WEB, &handleApiCfwBoxHost},
     {REQ_GET, "/api/cfw/battery", SERTY_WEB, &handleApiCfwBattery},
     {REQ_GET, "/api/cfw/resume", SERTY_WEB, &handleApiCfwResume},
     {REQ_POST, "/api/cfw/resume/choose", SERTY_WEB, &handleApiCfwResumeChoose},
@@ -182,6 +184,8 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/cfw/firmware/delete", SERTY_WEB, &handleApiCfwFirmwareDelete},
     {REQ_POST, "/api/cfw/firmware/githubDownload", SERTY_WEB, &handleApiCfwFirmwareGithubDownload},
     {REQ_POST, "/api/cfw/firmware/github", SERTY_WEB, &handleApiCfwFirmwareGithub},
+    {REQ_GET, "/api/cfw/firmware/package", SERTY_WEB, &handleApiCfwFirmwarePackage},
+    {REQ_GET, "/api/cfw/firmware/esp32Image", SERTY_WEB, &handleApiCfwFirmwareEsp32Image},
     {REQ_GET, "/api/cfw/firmware", SERTY_WEB, &handleApiCfwFirmwareList},
     {REQ_POST, "/api/cfw/deliver", SERTY_WEB, &handleApiCfwDeliver},
     {REQ_POST, "/api/assignUnknown", SERTY_WEB, &handleApiAssignUnknown},
@@ -599,6 +603,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
         {
             cfw_box_seen_request(client_ctx->settings, cfwSeenBuild, connection->request.cfwBuild);
             cfw_box_seen_platform(client_ctx->settings);
+            cfw_box_host_seen(connection->request.hostFull);
             cfwSeen = false;
         }
 

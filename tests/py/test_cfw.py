@@ -57,6 +57,16 @@ def api(method, path, body=None, headers=None):
         conn.close()
 
 
+def api_bytes(method, path):
+    conn = http.client.HTTPConnection(BASE.hostname, BASE.port, timeout=30)
+    try:
+        conn.request(method, path)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
 def api_json(method, path, body=None):
     status, text = api(method, path, body)
     return status, json.loads(text)
@@ -209,6 +219,29 @@ def test_hello_answer_is_recorded(box, start):
     send_hello(box, start)
     entry = box_entry(box)
     assert entry["isCfw"] and entry["version"] == BUILD
+
+
+def test_box_host_is_offered_for_a_new_box(box):
+    # the address the boxes use, for the server line of a new box's card
+    freshness(box)
+    status, data = api_json("GET", "/api/cfw/boxHost")
+    assert status == 200 and data["host"] == box.host, data
+    assert data["apiPort"] > 0
+
+
+def test_long_box_host_is_offered_whole(box):
+    host = "toniebox." + "a" * 40 + ".example:8443"
+    sock = box.connect()
+    try:
+        sock.sendall((f"GET /v1/time HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {box.user_agent}\r\n"
+                      f"X-CFW-Build: {BUILD}\r\nConnection: close\r\n\r\n").encode())
+        assert b" 200 " in sock.recv(65536)
+    finally:
+        sock.close()
+    try:
+        assert api_json("GET", "/api/cfw/boxHost")[1]["host"] == host
+    finally:
+        assert box.request("GET", "/v1/time")[0] == 200
 
 
 def test_requests_only_the_cfw_sends_stay_here(box):
@@ -1165,6 +1198,15 @@ def test_esp32_install_through_the_original_firmware():
         esp.close()
 
 
+def test_esp32_image_for_the_setup_in_the_browser():
+    """an ESP32 image as it goes into an app slot, with the server block the web UI asks for"""
+    status, body = api_bytes("GET", f"/api/cfw/firmware/esp32Image?build={BUILD + 50}&host=tc.local:8443")
+    assert status == 200 and cfw.esp32_server_block(body) == ("tc.local", 8443)
+    assert hashlib.sha256(body[:-32]).digest() == body[-32:]
+    assert api_bytes("GET", f"/api/cfw/firmware/esp32Image?build={BUILD + 50}&host=prod.de0.tonies.de")[0] == 404
+    assert api_bytes("GET", f"/api/cfw/firmware/esp32Image?build={BUILD + 35}&host=tc.local")[0] == 404
+
+
 def test_esp32_platform_survives_a_settings_reload():
     """the platform of an ESP32 box that has not asked since the settings were written and reloaded (which
     resets the platform taken from the User-Agent) stays ESP32: its images stay assignable"""
@@ -1333,11 +1375,17 @@ def test_release_package_with_setup_page():
         status, result = upload(package, "beta")
         assert status == 200 and sorted((i["build"], i["platform"]) for i in result["images"]) == [(first, "cc3200"), (first, "esp32")]
         assert result["message"] == "OK", result["message"]
+        # kept for the installation in the browser, beside the CC3200 image only
+        assert library_entry(first, "cc3200")["package"] and not library_entry(first, "esp32")["package"]
+        status, body = api_bytes("GET", f"/api/cfw/firmware/package?build={first}")
+        assert status == 200 and body == package
         for platform, version in (("cc3200", "CFW_0.2.0"), ("esp32", "CFW_0.3.0")):
             entry = library_entry(first, platform)
             # a page without its own version gets the one of the image it came with
             assert entry["page"] == cfw.page_version(page1) and entry["pageNew"] and entry["pageLabel"] == version
         assert upload(cfw.release_package(packages[1]), "beta")[0] == 200
+        assert not library_entry(second)["package"]
+        assert api_bytes("GET", f"/api/cfw/firmware/package?build={second}")[0] == 404
         assert library_entry(second)["page"] == cfw.page_version(page1) and not library_entry(second)["pageNew"]
         assert upload(cfw.release_package(packages[2]), "beta")[0] == 200
         assert library_entry(third)["page"] == cfw.page_version(page2) and library_entry(third)["pageNew"]
