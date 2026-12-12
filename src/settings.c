@@ -418,10 +418,43 @@ static void option_map_init(uint8_t settingsId)
     OPTION_UNSIGNED("toniebox.max_vol_hdp", &settings->toniebox.max_vol_hdp, 3, 0, 3, "Limit headphone volume", "0=25%, 1=50%, 2=75%, 3=100%", LEVEL_BASIC)
     OPTION_BOOL("toniebox.slap_enabled", &settings->toniebox.slap_enabled, TRUE, "Slap to skip", "Enable track skip via slapping gesture", LEVEL_BASIC)
     OPTION_BOOL("toniebox.slap_back_left", &settings->toniebox.slap_back_left, FALSE, "Slap direction", "Determine slap direction for skipping track: False for left-backward, True for left-forward", LEVEL_BASIC)
-    OPTION_UNSIGNED("toniebox.led", &settings->toniebox.led, 0, 0, 2, "LED brightness", "0=on, 1=off, 2=dimmed", LEVEL_BASIC)
+    OPTION_ENUM("toniebox.led", &settings->toniebox.led, 0, 6, "LED brightness", "0=on, 1=off, 2=dimmed; custom firmware only: 5=off permanently, 6=dimmed permanently", "0=On|1=Off|2=Dimmed|5=Off permanently|6=Dimmed permanently", LEVEL_BASIC)
     OPTION_BOOL("toniebox.overrideFields", &settings->toniebox.overrideFields, FALSE, "Override unknown fields", "Override unknown fields 2 + 6", LEVEL_EXPERT)
     OPTION_UNSIGNED("toniebox.field2", &settings->toniebox.field2, 7, 0, UINT32_MAX, "Field 2", "Unknown Toniebox setting, default 7", LEVEL_EXPERT)
     OPTION_UNSIGNED("toniebox.field6", &settings->toniebox.field6, 1, 0, UINT32_MAX, "Field 6", "Unknown Toniebox setting, default 1", LEVEL_EXPERT)
+
+    OPTION_TREE_DESC("cfw", "Custom firmware", LEVEL_BASIC)
+    OPTION_BOOL("cfw.enabled", &settings->cfw.enabled, FALSE, "CFW support", "Serve boxes with the custom firmware: hello, settings files, remote control, firmware updates and the CFW web API. Off: teddyCloud behaves as without CFW support, except that the requests only the custom firmware sends (setup page, update check of the ESP32 custom firmware) are still answered here and never passed on to the cloud", LEVEL_DETAIL)
+    OPTION_BOOL("cfw.settings_sync", &settings->cfw.settings_sync, TRUE, "Sync tag and box settings", "Send tonie profiles, event tags and box settings to the box and take over changes made on the box", LEVEL_DETAIL)
+    OPTION_BOOL("cfw.remote_control", &settings->cfw.remote_control, TRUE, "Remote control", "Allow remote commands to the box over its log connection", LEVEL_DETAIL)
+    OPTION_BOOL("cfw.show_tag_settings", &settings->cfw.show_tag_settings, FALSE, "Show CFW tonie settings", "Show the settings of the custom firmware (profile, event tag) when editing a tonie. Switched on once when the first box with the custom firmware connects", LEVEL_BASIC)
+    OPTION_BOOL("cfw.show_box_settings", &settings->cfw.show_box_settings, FALSE, "Show CFW box settings", "Show the box settings of the custom firmware. Switched on once when the first box with the custom firmware connects", LEVEL_BASIC)
+    OPTION_BOOL("cfw.show_battery", &settings->cfw.show_battery, TRUE, "Show battery", "Show the battery voltage the box reported last and whether it stands on the charging station in the box list (custom firmware with the battery report)", LEVEL_BASIC)
+    OPTION_BOOL("cfw.battery_log", &settings->cfw.battery_log, TRUE, "Battery log", "Append every battery report of the box to cfw/battery/<box>.csv in the config directory, for a later charge display", LEVEL_DETAIL)
+    OPTION_BOOL("cfw.setup_page_update", &settings->cfw.setup_page_update, TRUE, "Update the setup page", "Deliver the setup page of the firmware a box runs, or the default setup page, to boxes with the custom firmware; off: the page on the box's card stays as it is", LEVEL_DETAIL)
+    OPTION_BOOL("cfw.global_resume", &settings->cfw.global_resume, FALSE, "Global resume for all tonies", "Every tonie continues on any box where it stopped on another one, as if global resume were switched on for each; a tonie keeps the value set for it in its own settings. Live content and streams are left out", LEVEL_BASIC)
+    OPTION_STRING("cfw.event_image", &settings->cfw.event_image, "/img_cfw_event.png", "Event tag picture", "Picture shown for a tonie that is an event tag, instead of the picture of its content", LEVEL_BASIC)
+    OPTION_ENUM("cfw.event_notice_language", &settings->cfw.event_notice_language, 0, 2, "Event tag notice language", "An event tag plays no content. A box without the custom firmware hears a notice in this language instead", "0=German|1=English|2=French", LEVEL_BASIC)
+    OPTION_BOOL("cfw.force_box_settings", &settings->cfw.force_box_settings, FALSE, "Show CFW settings for this box", "Show the box settings of the custom firmware for this box although it has not connected with the custom firmware yet", LEVEL_DETAIL)
+    OPTION_TREE_DESC("cfw.box", "Custom firmware functions", LEVEL_BASIC)
+    OPTION_ENUM("cfw.box.speaker_limit", &settings->cfw.box.speaker_limit, 15, 15, "Limit speaker volume", "Highest speaker volume step of a box with the custom firmware. The original firmware knows only the steps 6, 9, 12 and 15 (25/50/75/100 %)", "0=Step 0|1=Step 1|2=Step 2|3=Step 3|4=Step 4|5=Step 5|6=Step 6 (= 25 % original firmware)|7=Step 7|8=Step 8|9=Step 9 (= 50 % original firmware)|10=Step 10|11=Step 11|12=Step 12 (= 75 % original firmware)|13=Step 13|14=Step 14|15=Step 15 (= 100 % original firmware)", LEVEL_BASIC)
+    OPTION_ENUM("cfw.box.headphone_limit", &settings->cfw.box.headphone_limit, 15, 15, "Limit headphone volume", "Highest headphone volume step of a box with the custom firmware. The original firmware knows only the steps 6, 9, 12 and 15 (25/50/75/100 %)", "0=Step 0|1=Step 1|2=Step 2|3=Step 3|4=Step 4|5=Step 5|6=Step 6 (= 25 % original firmware)|7=Step 7|8=Step 8|9=Step 9 (= 50 % original firmware)|10=Step 10|11=Step 11|12=Step 12 (= 75 % original firmware)|13=Step 13|14=Step 14|15=Step 15 (= 100 % original firmware)", LEVEL_BASIC)
+    OPTION_BOOL("cfw.box.both_ears_off", &settings->cfw.box.both_ears_off, TRUE, "Switch off with both ears", "Pressing both ears briefly together switches the box off", LEVEL_BASIC)
+    OPTION_BOOL("cfw.box.slap_lock", &settings->cfw.box.slap_lock, FALSE, "Slap lock", "Slaps do nothing", LEVEL_BASIC)
+    OPTION_BOOL("cfw.box.tilt_lock", &settings->cfw.box.tilt_lock, FALSE, "Tilt lock", "Tilting does not wind", LEVEL_BASIC)
+    OPTION_BOOL("cfw.box.volume_lock", &settings->cfw.box.volume_lock, FALSE, "Volume lock", "A short ear press does not change the volume", LEVEL_BASIC)
+    OPTION_UNSIGNED("cfw.box.idle_off_battery", &settings->cfw.box.idle_off_battery, 10, 1, 65535, "Switch-off time on battery", "Minutes after which the idle box switches itself off when it is not on the charging station (1 to 65535, about 45 days). Boxes without the custom firmware always switch off after 10 minutes", LEVEL_BASIC)
+    OPTION_UNSIGNED("cfw.box.idle_off_station", &settings->cfw.box.idle_off_station, 10, 1, 65535, "Switch-off time on the charging station", "Minutes after which the idle box switches itself off while it stands on the charging station (1 to 65535, about 45 days). Boxes without the custom firmware always switch off after 10 minutes", LEVEL_BASIC)
+    OPTION_TREE_DESC("cfw.update", "Firmware update", LEVEL_BASIC)
+    OPTION_BOOL("cfw.update.enabled", &settings->cfw.update.enabled, TRUE, "Firmware update", "Offer custom firmware images to the box", LEVEL_BASIC)
+    OPTION_ENUM("cfw.update.channel", &settings->cfw.update.channel, 1, 3, "Update channel", "Automatic delivery only: which firmware images the box takes, release only or beta / alpha as well (None: no image). An assigned image is delivered whatever its channel", "0=None|1=Release|2=Beta|3=Alpha", LEVEL_BASIC)
+    OPTION_ENUM("cfw.update.mode", &settings->cfw.update.mode, 0, 1, "Update delivery", "Manual: an image is delivered only when it is assigned to the box. Automatic: the newest image of the channel is delivered", "0=Manual|1=Automatic", LEVEL_BASIC)
+    OPTION_STRING("cfw.update.target", &settings->cfw.update.target, "", "Assigned image", "Build number of the image assigned to this box (manual delivery); empty: none", LEVEL_EXPERT)
+    OPTION_BOOL("cfw.update.allow_rolled_back", &settings->cfw.update.allow_rolled_back, FALSE, "Offer rolled-back image again", "Offer an image again that the box has rolled back", LEVEL_EXPERT)
+    OPTION_TREE_DESC("cfw.firmware", "Firmware download", LEVEL_DETAIL)
+    OPTION_STRING("cfw.firmware.github_repo", &settings->cfw.firmware.github_repo, "", "GitHub repository", "owner/name of the GitHub repository whose releases hold the box firmware; empty: no download", LEVEL_DETAIL)
+    OPTION_ENUM("cfw.firmware.github_download", &settings->cfw.firmware.github_download, 0, 3, "Automatic download", "Which images are downloaded from GitHub automatically", "0=Off|1=Release|2=Release and beta|3=Release, beta and alpha", LEVEL_DETAIL)
+    OPTION_UNSIGNED("cfw.firmware.github_interval", &settings->cfw.firmware.github_interval, 24, 1, 720, "Check interval (h)", "Hours between two checks for new images on GitHub", LEVEL_DETAIL)
 
     OPTION_TREE_DESC("toniebox2", "Toniebox 2", LEVEL_BASIC)
     OPTION_BOOL("toniebox2.baby_mode", &settings->toniebox2.baby_mode, FALSE, "Baby mode", "Enable baby mode (1 year).", LEVEL_BASIC)
@@ -1594,6 +1627,23 @@ bool settings_set_unsigned_ovl(const char *item, uint32_t value, const char *ove
 {
     return settings_set_unsigned_id(item, value, get_overlay_id(overlay_name));
 }
+/* an enum may leave out values of its range: "0=On|1=Off|5=..." */
+static bool settings_value_listed(const char *values, uint32_t value)
+{
+    for (const char *item = values; item != NULL; item = osStrchr(item, '|'))
+    {
+        if (*item == '|')
+        {
+            item++;
+        }
+        if (strtoul(item, NULL, 10) == value)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool settings_set_unsigned_id(const char *item, uint32_t value, uint8_t settingsId)
 {
     if (!item)
@@ -1607,7 +1657,7 @@ bool settings_set_unsigned_id(const char *item, uint32_t value, uint8_t settings
         return false;
     }
 
-    if (value < opt->min.unsigned_value || value > opt->max.unsigned_value)
+    if (value < opt->min.unsigned_value || value > opt->max.unsigned_value || (opt->values != NULL && !settings_value_listed(opt->values, value)))
     {
         TRACE_ERROR("  %s = %u out of bounds\r\n", opt->option_name, value);
         return false;
