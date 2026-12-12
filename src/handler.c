@@ -1,5 +1,6 @@
 #include "error_text.h"
 #include "handler.h"
+#include "cfw.h"
 #include "toniesJson.h"
 #include "server_helpers.h"
 #include "fs_ext.h"
@@ -582,6 +583,13 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
         {
             TonieFreshnessCheckResponse *freshResp = (TonieFreshnessCheckResponse *)ctx->customData;
             TonieFreshnessCheckResponse *freshRespCloud = tonie_freshness_check_response__unpack(NULL, ctx->bufferLen, (const uint8_t *)ctx->buffer);
+            TonieFreshnessCheckResponse emptyCloud = TONIE_FRESHNESS_CHECK_RESPONSE__INIT;
+            bool cloudValid = freshRespCloud != NULL;
+            if (!cloudValid)
+            {
+                TRACE_WARNING("FreshnessCheck answer of the cloud is not valid, ignored\r\n");
+                freshRespCloud = &emptyCloud;
+            }
 
             if (ctx->client_ctx->settings->toniebox.overrideCloud)
             {
@@ -640,16 +648,21 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
                     }
                 }
             }
-            tonie_freshness_check_response__free_unpacked(freshRespCloud, NULL);
+            if (cloudValid)
+            {
+                tonie_freshness_check_response__free_unpacked(freshRespCloud, NULL);
+            }
 
             size_t packSize = tonie_freshness_check_response__get_packed_size(freshResp);
-            if (ctx->bufferLen < packSize)
+            /* room for what the CFW support adds (at most 1024 bytes in all) */
+            size_t bufferSize = packSize < 1024 ? 1024 : packSize;
+            if (ctx->bufferLen < bufferSize)
             {
                 osFreeMem(ctx->buffer);
-                ctx->bufferLen = packSize;
-                ctx->buffer = osAllocMem(ctx->bufferLen);
+                ctx->buffer = osAllocMem(bufferSize);
             }
             tonie_freshness_check_response__pack(freshResp, (uint8_t *)ctx->buffer);
+            ctx->bufferLen = cfw_freshness_finalize(ctx->client_ctx, (uint8_t *)ctx->buffer, packSize, bufferSize);
 
             TRACE_INFO("Setting freshnessCache with %" PRIuSIZE " entries\r\n", freshResp->n_tonie_marked);
             settings_set_u64_array_id("internal.freshnessCache", freshResp->tonie_marked, freshResp->n_tonie_marked, ctx->client_ctx->settings->internal.overlayNumber);
@@ -722,7 +735,17 @@ void setTonieboxSettings(TonieFreshnessCheckResponse *freshResp, settings_t *set
     freshResp->max_vol_hdp = settings->toniebox.max_vol_hdp;
     freshResp->slap_en = settings->toniebox.slap_enabled;
     freshResp->slap_dir = settings->toniebox.slap_back_left;
-    freshResp->led = settings->toniebox.led;
+    /* off and dimmed permanently (5, 6) are the custom firmware's own, the field knows on, off and dimmed */
+    uint32_t led = settings->toniebox.led;
+    if (led == 5 || led == 6)
+    {
+        led -= 4;
+    }
+    else if (led > 2)
+    {
+        led = 0;
+    }
+    freshResp->led = led;
     if (settings->toniebox.overrideFields)
     {
         freshResp->field2 = settings->toniebox.field2;
@@ -1196,6 +1219,10 @@ void setLastUid(uint64_t uid, settings_t *settings)
 }
 void setLastRuid(char ruid[17], settings_t *settings)
 {
+    if (cfw_is_virtual_ruid(ruid))
+    {
+        return;
+    }
     if (get_settings() != settings)
     {
         if (osStrcmp(settings->internal.last_ruid, ruid) != 0)
