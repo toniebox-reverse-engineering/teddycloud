@@ -834,7 +834,7 @@ test_c:
 	$(QUIET)$(ECHO) "[ ${CYAN}TEST${NC} ] Build and run C unit tests"
 	$(QUIET)mkdir -p $(BIN_DIR)
 	$(QUIET)$(CC) $(TEST_C_CFLAGS) -DosCreateTask=osCreateTask_upstream -c -o $(BIN_DIR)/test_c_os_port_posix.o $(SRC_DIR)/cyclone/common/os_port_posix.c
-	$(QUIET)$(CC) $(TEST_C_CFLAGS) -Wl,--gc-sections -o $(BIN_DIR)/test_c $(TEST_C_SRC) $(SRC_DIR)/os_ext.c $(SRC_DIR)/str_ext.c $(SRC_DIR)/fs_ext.c $(SRC_DIR)/esp32_port.c $(SRC_DIR)/platform/platform_linux.c $(BIN_DIR)/test_c_os_port_posix.o $(SRC_DIR)/box_cert.c $(SRC_DIR)/zip_writer.c $(SRC_DIR)/error_text.c $(SRC_DIR)/range_ext.c
+	$(QUIET)$(CC) $(TEST_C_CFLAGS) -Wl,--gc-sections -o $(BIN_DIR)/test_c $(TEST_C_SRC) $(SRC_DIR)/os_ext.c $(SRC_DIR)/str_ext.c $(SRC_DIR)/fs_ext.c $(SRC_DIR)/esp32_port.c $(SRC_DIR)/platform/platform_linux.c $(BIN_DIR)/test_c_os_port_posix.o $(SRC_DIR)/cfw_format.c $(SRC_DIR)/cfw_battery_model.c $(SRC_DIR)/cfw_resume_model.c $(SRC_DIR)/box_cert.c $(SRC_DIR)/zip_writer.c $(SRC_DIR)/error_text.c $(SRC_DIR)/range_ext.c
 	$(QUIET)$(BIN_DIR)/test_c
 
 .PHONY: test

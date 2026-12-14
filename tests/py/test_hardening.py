@@ -383,6 +383,26 @@ class Settings528(Base):
         self.assertEqual(missing, [])
 
 
+class SettingAnswer(Base):
+    """Setting a value answers with its real length, and a refusal with an error status."""
+
+    def test_answers_tell_a_refusal(self):
+        conn = http.client.HTTPConnection(BASE.hostname, BASE.port, timeout=20)
+        try:
+            answers = []
+            # one keep-alive connection: each answer has its own body and nothing more
+            for value in ("5", "3", "4", "7", ""):
+                conn.request("POST", "/api/settings/set/toniebox.led", body=value, headers={"Content-Type": "text/plain"})
+                r = conn.getresponse()
+                answers.append((r.status, r.read().decode()))
+            self.assertEqual(answers, [(200, "OK")] + [(400, "invalid value")] * 4)
+            self.assertEqual(request("GET", "/api/settings/get/toniebox.led")[1], "5")
+            self.assertEqual(request("POST", "/api/settings/set/core.nosuchsetting", "1"), (404, "unknown setting"))
+        finally:
+            conn.close()
+            request("POST", "/api/settings/set/toniebox.led", "0")
+
+
 class Secrets505(Base):
     """getIndex with nolevel=t returned the LEVEL_SECRET values, i.e. the private keys."""
 
