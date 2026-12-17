@@ -350,6 +350,7 @@ typedef struct
     settings_level settings_level;
 
     bool tonies_json_auto_update;
+    uint32_t tonies_json_update_interval;
     bool full_taf_validation;
     bool tap_taf_validation;
     bool track_pos_taf_validation;
@@ -410,6 +411,7 @@ typedef struct
     char *commonName;
     char *boxName;
     char *boxModel;
+    uint32_t boxVersion;
     char *ip;
     settings_core_t core;
     settings_cloud_t cloud;
