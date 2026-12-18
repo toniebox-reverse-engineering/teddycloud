@@ -412,5 +412,25 @@ class DumpRuidAuth(Base):
             blocker.unlink()
 
 
+class OtaWithoutId(Base):
+    """An OTA request without a file id used the NULL that strtok_r() returned for it, a short query was read
+    behind its end."""
+
+    def test_missing_id(self):
+        for path in ("/v1/ota", "/v1/ota/", "/v1/ota/?cv=1", "/v3/ota", "/v3/ota/"):
+            with self.subTest(path=path):
+                try:
+                    self.assertEqual(request("GET", path)[0], 404)
+                except http.client.RemoteDisconnected:
+                    self.assertTrue(self.server_alive(), "server crashed")
+
+    def test_short_query(self):
+        for name, value in (("cloud.enabled", "false"), ("cloud.localOta", "false")):
+            self.assertEqual(request("POST", f"/api/settings/set/{name}", value)[0], 200)
+        for query in ("", "?c", "?=", "?cv=", "?cv=1"):
+            with self.subTest(query=query):
+                self.assertEqual(request("GET", "/v1/ota/3" + query)[0], 304)
+
+
 if __name__ == "__main__":
     unittest.main()
