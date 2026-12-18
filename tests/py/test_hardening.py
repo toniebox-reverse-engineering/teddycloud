@@ -432,5 +432,16 @@ class OtaWithoutId(Base):
                 self.assertEqual(request("GET", "/v1/ota/3" + query)[0], 304)
 
 
+class FreshnessV3Content(Base):
+    """The V3 freshness check took the keys of "content" as rUIDs; the items of an array have none (NULL)."""
+
+    def test_content_is_no_object(self):
+        self.assertEqual(request("POST", "/api/settings/set/cloud.enabled", "false")[0], 200)
+        for content in ([1], [], "x", 1, None, {}):
+            with self.subTest(content=content):
+                status, text = request("POST", "/v3/freshness-check", json.dumps({"content": content}))
+                self.assertEqual((status, json.loads(text)), (200, {"items": []}))
+
+
 if __name__ == "__main__":
     unittest.main()

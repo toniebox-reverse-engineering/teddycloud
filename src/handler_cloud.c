@@ -1271,7 +1271,8 @@ error_t handleCloudFreshnessCheckV3(HttpConnection *connection, const char_t *ur
     cJSON *contentObj = cJSON_GetObjectItem(inputJson, "content");
     int count = 0;
     cJSON *item = NULL;
-    if (!contentObj) {
+    /* an array has no keys (item->string is NULL) */
+    if (!cJSON_IsObject(contentObj)) {
         TRACE_WARNING("V3 Freshness JSON missing 'content' object\n");
     } else {
         count = cJSON_GetArraySize(contentObj);
