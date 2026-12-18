@@ -531,5 +531,19 @@ class FreshnessCloudAnswer(Base):
         self.assertIn(self.OTHER, [i.lower() for i in json.loads(answer)["items"]])
 
 
+class CloudAuthLength(Base):
+    """/content/download copied cloud_auth of the content json, whatever its length, over the 32 byte token of
+    the connection and the pointers behind it."""
+
+    def test_wrong_length(self):
+        self.assertEqual(request("POST", "/api/settings/set/cloud.enabled", "false")[0], 200)
+        content = BASE_DIR / "data" / "content" / "default" / "AABBCCDD"
+        content.mkdir(parents=True, exist_ok=True)
+        for length in (0, 31, 32, 33, 200, 5000):
+            with self.subTest(length=length):
+                (content / "500304E0.json").write_text(json.dumps({"cloud_auth": "44" * length, "_version": 5}))
+                self.assertEqual(request("GET", "/content/download/AABBCCDD/500304E0")[0], 404)
+
+
 if __name__ == "__main__":
     unittest.main()
