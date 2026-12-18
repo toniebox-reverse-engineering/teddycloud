@@ -75,12 +75,20 @@ error_t handleCloudTime(HttpConnection *connection, const char_t *uri, const cha
 error_t handleCloudOTA(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     error_t ret = NO_ERROR;
+
+    /* "/v1/ota" and "/v1/ota/" name no file */
+    if (osStrlen(uri) <= 8)
+    {
+        TRACE_WARNING(" >> OTA-Request without a file id\r\n");
+        return ERROR_NOT_FOUND;
+    }
+
     char *query = strdup(queryString);
     char *localUri = strdup(uri);
-    char *savelocalUri = localUri;
-    char *filename = strtok_r(&localUri[8], "?", &savelocalUri);
-    char *cv = strpbrk(query, "cv=");
-    char *timestampTxt = cv ? strtok_r(&cv[3], "&", &cv) : NULL;
+    char *filename = &localUri[8];
+    char *cv = osStrstr(query, "cv=");
+    char *saveCv = NULL;
+    char *timestampTxt = cv ? strtok_r(&cv[3], "&", &saveCv) : NULL;
 
     cloudapi_ota_t fileId = (cloudapi_ota_t)atoi(filename);
     (void)fileId;
@@ -1263,7 +1271,8 @@ error_t handleCloudFreshnessCheckV3(HttpConnection *connection, const char_t *ur
     cJSON *contentObj = cJSON_GetObjectItem(inputJson, "content");
     int count = 0;
     cJSON *item = NULL;
-    if (!contentObj) {
+    /* an array has no keys (item->string is NULL) */
+    if (!cJSON_IsObject(contentObj)) {
         TRACE_WARNING("V3 Freshness JSON missing 'content' object\n");
     } else {
         count = cJSON_GetArraySize(contentObj);
@@ -1698,6 +1707,12 @@ error_t handleCloudChapterV3(HttpConnection *connection, const char_t *uri, cons
 error_t handleCloudOtaV3(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     error_t ret = NO_ERROR;
+
+    if (osStrlen(uri) <= 8)
+    {
+        return ERROR_NOT_FOUND;
+    }
+
     char *query = strdup(queryString);
     char *localUri = strdup(uri);
     char *savelocalUri = localUri;

@@ -299,7 +299,8 @@ void cbrCloudHeaderPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, cons
     case V1_TIME:
     case V1_FRESHNESS_CHECK:
     case V3_FRESHNESS_CHECK:
-        if (!header || osStrcmp(header, "Content-Length") == 0) // Skip empty line at the and + contentlen
+        // the body is sent in one piece with its own length: skip the empty line at the end and the cloud's framing
+        if (!header || osStrcasecmp(header, "Content-Length") == 0 || osStrcasecmp(header, "Transfer-Encoding") == 0)
         {
             passthrough = false;
         }
@@ -332,16 +333,35 @@ void cbrCloudHeaderPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, cons
     ctx->status = PROX_STATUS_HEAD;
 }
 
-bool fillCbrBodyCache(cbr_ctx_t *ctx, HttpClientContext *httpClientContext, const char *payload, size_t length)
+/* Collects the body of a cloud response. Returns true when it is complete, which only the end of the
+   stream tells: the length of a chunked body is not known before (bodyLen is the one of the current chunk). */
+static bool fillCbrBodyCache(cbr_ctx_t *ctx, const char *payload, size_t length, error_t error)
 {
-    if (ctx->bufferPos == 0)
+    if (length > 0)
     {
-        ctx->bufferLen = httpClientContext->bodyLen; // ctx->connection->response.contentLength;
-        ctx->buffer = osAllocMem(ctx->bufferLen);
+        if (ctx->bufferPos + length > ctx->bufferLen)
+        {
+            size_t newLen = MAX(ctx->bufferPos + length, 2 * ctx->bufferLen);
+            char *newBuffer = realloc(ctx->buffer, newLen);
+            if (newBuffer == NULL)
+            {
+                TRACE_ERROR(">> no memory for a cloud response of %" PRIuSIZE " bytes\r\n", newLen);
+                return error == ERROR_END_OF_STREAM;
+            }
+            ctx->buffer = newBuffer;
+            ctx->bufferLen = newLen;
+        }
+        osMemcpy(&ctx->buffer[ctx->bufferPos], payload, length);
+        ctx->bufferPos += length;
     }
-    osMemcpy(&ctx->buffer[ctx->bufferPos], payload, length);
-    ctx->bufferPos += length;
-    return (ctx->bufferPos == ctx->bufferLen);
+    if (error != NO_ERROR && error != ERROR_END_OF_STREAM)
+    {
+        osFreeMem(ctx->buffer);
+        ctx->buffer = NULL;
+        ctx->bufferPos = 0;
+        ctx->bufferLen = 0;
+    }
+    return error == ERROR_END_OF_STREAM;
 }
 
 void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const char *payload, size_t length, error_t error)
@@ -460,24 +480,14 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
         break;
     case V3_FRESHNESS_CHECK:
     {
-        bool finished = false;
-        if (length > 0 && fillCbrBodyCache(ctx, httpClientContext, payload, length))
-        {
-            finished = true;
-        }
-        if (error == ERROR_END_OF_STREAM)
-        {
-            finished = true;
-        }
-
-        if (finished && ctx->status != PROX_STATUS_DONE)
+        if (fillCbrBodyCache(ctx, payload, length, error) && ctx->status != PROX_STATUS_DONE)
         {
             ctx->status = PROX_STATUS_DONE;
             TonieFreshnessCheckResponse *freshResp = (TonieFreshnessCheckResponse *)ctx->customData;
 
             if (ctx->buffer)
             {
-                cJSON *respJson = cJSON_ParseWithLengthOpts((const char *)ctx->buffer, ctx->bufferLen, 0, 0);
+                cJSON *respJson = cJSON_ParseWithLengthOpts((const char *)ctx->buffer, ctx->bufferPos, 0, 0);
                 if (respJson)
                 {
                     cJSON *itemsArray = cJSON_GetObjectItem(respJson, "items");
@@ -578,12 +588,17 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
         break;
     }
     case V1_FRESHNESS_CHECK:
-        if (length > 0 && fillCbrBodyCache(ctx, httpClientContext, payload, length))
+        if (fillCbrBodyCache(ctx, payload, length, error))
         {
             TonieFreshnessCheckResponse *freshResp = (TonieFreshnessCheckResponse *)ctx->customData;
-            TonieFreshnessCheckResponse *freshRespCloud = tonie_freshness_check_response__unpack(NULL, ctx->bufferLen, (const uint8_t *)ctx->buffer);
+            TonieFreshnessCheckResponse *freshRespCloud = tonie_freshness_check_response__unpack(NULL, ctx->bufferPos, (const uint8_t *)ctx->buffer);
+            if (freshRespCloud == NULL)
+            {
+                /* e.g. an error page: answer with what is known locally, as without the cloud */
+                TRACE_WARNING("Cloud sent no valid freshnessCheck response, status=%u\r\n", httpClientContext->statusCode);
+            }
 
-            if (ctx->client_ctx->settings->toniebox.overrideCloud)
+            if (freshRespCloud == NULL || ctx->client_ctx->settings->toniebox.overrideCloud)
             {
                 setTonieboxSettings(freshResp, ctx->client_ctx->settings);
             }
@@ -597,58 +612,57 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
                 freshResp->field2 = freshRespCloud->field2;
                 freshResp->field6 = freshRespCloud->field6;
             }
-            TRACE_INFO("FreshnessCheck data from cloud / to box\r\n");
-            TRACE_INFO(" max_vol_spk: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_spk, freshResp->max_vol_spk);
-            TRACE_INFO(" max_vol_hdp: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_hdp, freshResp->max_vol_hdp);
-            TRACE_INFO(" slap_en: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_en, freshResp->slap_en);
-            TRACE_INFO(" slap_dir: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_dir, freshResp->slap_dir);
-            TRACE_INFO(" led: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->led, freshResp->led);
-            TRACE_INFO(" field2: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field2, freshResp->field2);
-            TRACE_INFO(" field6: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field6, freshResp->field6);
+            if (freshRespCloud != NULL)
+            {
+                TRACE_INFO("FreshnessCheck data from cloud / to box\r\n");
+                TRACE_INFO(" max_vol_spk: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_spk, freshResp->max_vol_spk);
+                TRACE_INFO(" max_vol_hdp: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_hdp, freshResp->max_vol_hdp);
+                TRACE_INFO(" slap_en: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_en, freshResp->slap_en);
+                TRACE_INFO(" slap_dir: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_dir, freshResp->slap_dir);
+                TRACE_INFO(" led: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->led, freshResp->led);
+                TRACE_INFO(" field2: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field2, freshResp->field2);
+                TRACE_INFO(" field6: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field6, freshResp->field6);
 
-            if (freshRespCloud->field2 != 7)
-            {
-                TRACE_WARNING("Field 2 has not the expected value 7. Value=%" PRIu32 "\r\n", freshRespCloud->field2);
-            }
-            if (freshRespCloud->field6 != 1)
-            {
-                TRACE_WARNING("Field 6 has not the expected value 1. Value=%" PRIu32 "\r\n", freshRespCloud->field6);
-            }
-            TRACE_INFO("Cloud marked tonies: %" PRIuSIZE "\r\n", freshRespCloud->n_tonie_marked);
-            for (size_t i = 0; i < freshRespCloud->n_tonie_marked; i++)
-            {
-                bool found = false;
-                for (size_t j = 0; j < freshResp->n_tonie_marked; j++)
+                if (freshRespCloud->field2 != 7)
                 {
-                    if (freshRespCloud->tonie_marked[i] == freshResp->tonie_marked[j])
+                    TRACE_WARNING("Field 2 has not the expected value 7. Value=%" PRIu32 "\r\n", freshRespCloud->field2);
+                }
+                if (freshRespCloud->field6 != 1)
+                {
+                    TRACE_WARNING("Field 6 has not the expected value 1. Value=%" PRIu32 "\r\n", freshRespCloud->field6);
+                }
+                TRACE_INFO("Cloud marked tonies: %" PRIuSIZE "\r\n", freshRespCloud->n_tonie_marked);
+                for (size_t i = 0; i < freshRespCloud->n_tonie_marked; i++)
+                {
+                    bool found = false;
+                    for (size_t j = 0; j < freshResp->n_tonie_marked; j++)
                     {
-                        found = true;
-                        break;
+                        if (freshRespCloud->tonie_marked[i] == freshResp->tonie_marked[j])
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found)
+                    {
+                        // handleCloudFreshnessCheck allocated space for all in freshResp.tonie_marked
+                        if (ctx->customDataLen > freshResp->n_tonie_marked)
+                        {
+                            freshResp->tonie_marked[freshResp->n_tonie_marked++] = freshRespCloud->tonie_marked[i];
+                            TRACE_INFO("Marked UID %016" PRIX64 " as updated from cloud\r\n", freshRespCloud->tonie_marked[i]);
+                        }
+                        else
+                        {
+                            TRACE_WARNING("Could not add UID %016" PRIX64 " to freshnessCheck response, as not enough slots allocated!\r\n", freshRespCloud->tonie_marked[i]);
+                        }
                     }
                 }
-                if (!found)
-                {
-                    // handleCloudFreshnessCheck allocated space for all in freshResp.tonie_marked
-                    if (ctx->customDataLen > freshResp->n_tonie_marked)
-                    {
-                        freshResp->tonie_marked[freshResp->n_tonie_marked++] = freshRespCloud->tonie_marked[i];
-                        TRACE_INFO("Marked UID %016" PRIX64 " as updated from cloud\r\n", freshRespCloud->tonie_marked[i]);
-                    }
-                    else
-                    {
-                        TRACE_WARNING("Could not add UID %016" PRIX64 " to freshnessCheck response, as not enough slots allocated!\r\n", freshRespCloud->tonie_marked[i]);
-                    }
-                }
+                tonie_freshness_check_response__free_unpacked(freshRespCloud, NULL);
             }
-            tonie_freshness_check_response__free_unpacked(freshRespCloud, NULL);
 
-            size_t packSize = tonie_freshness_check_response__get_packed_size(freshResp);
-            if (ctx->bufferLen < packSize)
-            {
-                osFreeMem(ctx->buffer);
-                ctx->bufferLen = packSize;
-                ctx->buffer = osAllocMem(ctx->bufferLen);
-            }
+            osFreeMem(ctx->buffer);
+            ctx->bufferLen = tonie_freshness_check_response__get_packed_size(freshResp);
+            ctx->buffer = osAllocMem(ctx->bufferLen);
             tonie_freshness_check_response__pack(freshResp, (uint8_t *)ctx->buffer);
 
             TRACE_INFO("Setting freshnessCache with %" PRIuSIZE " entries\r\n", freshResp->n_tonie_marked);
@@ -662,15 +676,7 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
 
             httpSend(ctx->connection, ctx->buffer, ctx->bufferLen, HTTP_FLAG_DELAY);
             osFreeMem(ctx->buffer);
-        }
-        else
-        {
-            send_err = httpSend(ctx->connection, payload, length, HTTP_FLAG_DELAY);
-            if (send_err)
-            {
-                TRACE_ERROR(">> httpSend failed at total=%" PRIuSIZE ", chunk=%" PRIuSIZE ": %s\r\n", total_sent, length, error2text(send_err));
-            }
-            total_sent += length;
+            ctx->buffer = NULL;
         }
         break;
     default:
