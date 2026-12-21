@@ -356,10 +356,13 @@ error_t httpExtSendResponseStreamUnsafe(HttpConnection *connection, const char_t
          }
       }
 
+      // The encoder's state before the read: a block it appended after this read and before it
+      // turned inactive is read in the next round
+      bool_t encoding = isStream && connection->private.client_ctx.state->box.stream_ctx.active;
       // Read data from the specified file
       error = fsReadFile(file, connection->buffer, n, &n);
       // End of input stream?
-      if (isStream && error == ERROR_END_OF_FILE && connection->private.client_ctx.state->box.stream_ctx.active)
+      if (encoding && error == ERROR_END_OF_FILE)
       {
          osDelayTask(100);
          error = httpCloseStream(connection); // Test connection??? won't work TODO: exit after some seconds

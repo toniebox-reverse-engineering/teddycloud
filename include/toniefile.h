@@ -59,6 +59,10 @@ typedef struct
 toniefile_t *toniefile_create(const char *fullPath, uint32_t audio_id, bool append, int32_t size);
 error_t toniefile_close(toniefile_t *ctx);
 error_t toniefile_encode(toniefile_t *ctx, int16_t *sample_buffer, size_t samples_available);
+/* fills the last block with silence and an end of stream page, so a box reading the file while it is written ends there */
+error_t toniefile_finish(toniefile_t *ctx);
+/* whether the file of a stream ends with a whole block whose last page ends the stream; size gets the file's size */
+bool toniefile_stream_ended(const char *fullPath, uint32_t *size);
 error_t toniefile_write_header(toniefile_t *ctx);
 error_t toniefile_new_chapter(toniefile_t *ctx);
 
