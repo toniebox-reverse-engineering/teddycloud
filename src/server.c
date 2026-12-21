@@ -274,6 +274,17 @@ error_t handleCacheDownload(HttpConnection *connection, const char_t *uri, const
             TRACE_WARNING("Failed, server reported 404 for '%s' cached: '%s'\r\n", entry->original_url, entry->cached_url);
             return ERROR_NOT_FOUND;
         }
+        /* a custom picture is no download: it is served under its cache name, which a client without a
+         * session (Home Assistant) gets from MQTT, while /custom_img/ keeps its visibility per user */
+        const char *local = entry->original_url + (entry->original_url[0] == '/');
+        if (!osStrncmp(local, "custom_img/", 11) && !osStrstr(local, "..") && !osStrchr(local, '\\'))
+        {
+            char *path = custom_asprintf("%s/%s", client_ctx->settings->core.wwwdir, local);
+            connection->response.maxAge = 3600;
+            error_t err = httpExtSendResponse(connection, path);
+            osFreeMem(path);
+            return err;
+        }
         TRACE_INFO("Failed to fetch, redirecting instead: '%s' cached: '%s'\r\n", entry->original_url, entry->cached_url);
         return httpSendRedirectResponse(connection, 301, entry->original_url);
     }
