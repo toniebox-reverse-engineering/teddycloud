@@ -732,6 +732,26 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         ffmpeg_ctx.skip_seconds = tonieInfo->json.skip_seconds;
         ffmpeg_ctx.targetFile = tonieInfo->json._streamFile;
 
+        /* a box resumes a stream after the connection ended before the announced size: the rest of a stream
+         * whose source ended is in its file, which must not be encoded again from the source */
+        uint32_t ended_size = 0;
+        if (connection->request.Range.start != 0 && !connection->private.client_ctx.skip_taf_header &&
+            toniefile_stream_ended(tonieInfo->json._streamFile, &ended_size))
+        {
+            if (connection->request.Range.start >= ended_size)
+            {
+                httpPrepareHeader(connection, NULL, 0);
+                connection->response.statusCode = 416;
+                error = httpWriteResponse(connection, NULL, 0, false);
+            }
+            else
+            {
+                error = httpExtSendResponseStream(connection, streamFileRel, false);
+            }
+            freeTonieInfo(tonieInfo);
+            return error;
+        }
+
         stream_ctx_t *stream_ctx = &client_ctx->state->box.stream_ctx;
         stream_ctx->active = false;
         stream_ctx->quit = false;
@@ -782,6 +802,8 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         else
         {
             error_t response_error = httpExtSendResponseStream(connection, streamFileRel, true);
+            /* the stream ends before the size it was announced with: only the end of the connection tells the box */
+            connection->response.keepAlive = false;
             if (response_error)
             {
                 TRACE_ERROR(" >> file %s not available or not send, error=%s...\r\n", tonieInfo->contentPath, error2text(response_error));
