@@ -4818,6 +4818,32 @@ error_t handleApiTonieboxCustomJson(HttpConnection *connection, const char_t *ur
     return err;
 }
 
+/* Sends the picture of a tonie from this server. A script in the web UI cannot read it from its original
+   URL, the picture hosts do not allow that (CORS). Only for pictures of the tonies JSONs, so it is no open proxy. */
+error_t handleApiToniePicture(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    char url[HTTP_SERVER_QUERY_STRING_MAX_LEN + 1];
+    if (!queryGet(queryString, "url", url, sizeof(url)) || osStrncmp(url, "http", 4) != 0)
+    {
+        return ERROR_NOT_FOUND;
+    }
+
+    cache_entry_t *entry = cache_fetch_by_url(url);
+    if (entry == NULL && tonies_hasPicture(url))
+    {
+        entry = cache_add(url);
+        if (entry != NULL)
+        {
+            cache_fetch_entry(entry);
+        }
+    }
+    if (entry == NULL || !entry->exists)
+    {
+        return ERROR_NOT_FOUND;
+    }
+    return httpExtSendResponseUnsafe(connection, entry->cached_url, entry->file_path);
+}
+
 error_t handleApiToniesJsonSearch(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char searchModel[256];

@@ -152,6 +152,7 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/fileSetListened", SERTY_WEB, &handleApiFileSetListened},
     {REQ_GET, "/api/fileIndex", SERTY_WEB, &handleApiFileIndex},
     {REQ_GET, "/api/stats", SERTY_WEB, &handleApiStats},
+    {REQ_GET, "/api/toniePicture", SERTY_WEB, &handleApiToniePicture},
     {REQ_GET, "/api/toniesJsonSearch", SERTY_WEB, &handleApiToniesJsonSearch},
     {REQ_GET, "/api/toniesJsonUpdate", SERTY_WEB, &handleApiToniesJsonUpdate},
     {REQ_GET, "/api/toniesJsonReload", SERTY_WEB, &handleApiToniesJsonReload},

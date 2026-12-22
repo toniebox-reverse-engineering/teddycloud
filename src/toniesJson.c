@@ -759,6 +759,27 @@ toniesJson_item_t *tonies_byModel(char *model)
     return item;
 }
 
+static bool tonies_hasPicture_base(const char *url, toniesJson_item_t *toniesCache, size_t toniesCount)
+{
+    for (size_t i = 0; i < toniesCount; i++)
+    {
+        if (toniesCache[i].picture != NULL && osStrcmp(toniesCache[i].picture, url) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool tonies_hasPicture(const char *url)
+{
+    mutex_lock(MUTEX_TONIES_JSON_CACHE);
+    bool found = tonies_hasPicture_base(url, toniesCustomJsonCache, toniesCustomJsonCount) ||
+                 tonies_hasPicture_base(url, toniesJsonCache, toniesJsonCount);
+    mutex_unlock(MUTEX_TONIES_JSON_CACHE);
+    return found;
+}
+
 toniesJson_item_t *tonies_byAudioIdHashModel(uint32_t audio_id, uint8_t *hash, char *model)
 {
     toniesJson_item_t *item = tonies_byAudioIdHash(audio_id, hash);
