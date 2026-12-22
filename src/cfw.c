@@ -244,6 +244,11 @@ bool cfw_enabled(const settings_t *settings)
     return get_settings()->cfw.enabled && settings->cfw.enabled;
 }
 
+uint32_t cfw_led_max(const settings_t *settings)
+{
+    return cfw_enabled(settings) ? CFW_LED_DIMMED_PERMANENT : 2;
+}
+
 uint32_t cfw_led_for_original_firmware(uint32_t led)
 {
     if (led == CFW_LED_OFF_PERMANENT)
@@ -1246,11 +1251,13 @@ static void apply_global_report(settings_t *settings, const uint8_t *body, size_
             continue; /* a box without them neither reports nor uses them */
         }
         const uint8_t *value = NULL;
+        uint8_t valueLength = 0;
         for (size_t pos = 0; pos + 2 <= length && pos + 2 + body[pos + 1] <= length; pos += 2 + body[pos + 1])
         {
-            if (body[pos] == box_settings[i].key)
+            if (body[pos] == box_settings[i].key && (body[pos + 1] == 1 || body[pos + 1] == 2))
             {
-                value = &body[pos + 1];
+                valueLength = body[pos + 1];
+                value = &body[pos + 2];
             }
         }
         if (value == NULL && box_settings[i].key >= CFW_RECORD_IDLE_BATTERY)
@@ -1264,11 +1271,11 @@ static void apply_global_report(settings_t *settings, const uint8_t *body, size_
         }
         else if (box_settings[i].isBool)
         {
-            settings_set_bool_ovl(box_settings[i].name, value[1] != 0, overlay);
+            settings_set_bool_ovl(box_settings[i].name, value[0] != 0, overlay);
         }
         else
         {
-            settings_set_unsigned_ovl(box_settings[i].name, value[0] == 2 ? value[1] | (value[2] << 8) : value[1], overlay);
+            settings_set_unsigned_ovl(box_settings[i].name, valueLength == 2 ? value[0] | (value[1] << 8) : value[0], overlay);
         }
     }
     settings_save();

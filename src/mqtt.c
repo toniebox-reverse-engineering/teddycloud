@@ -56,6 +56,7 @@ typedef struct
     char *payload;
 } mqtt_tx_buffer;
 
+/* a round publishes about 330 messages for the server and up to 51 for each box */
 #define MQTT_TX_BUFFERS 1024
 mqtt_tx_buffer mqtt_tx_buffers[MQTT_TX_BUFFERS];
 
@@ -1234,7 +1235,7 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
         entity.cmd_t = "%s/CmdLed/set";
         entity.stat_t = "%s/CmdLed";
         entity.min = 0;
-        entity.max = CFW_LED_DIMMED_PERMANENT;
+        entity.max = cfw_led_max(client_ctx->settings);
         entity.mode = "slider";
         entity.ic = "mdi:led-on";
         entity.received = mqtt_box_cmd_led_rx;
@@ -1371,7 +1372,7 @@ void mqtt_init()
         case TYPE_UNSIGNED:
             entity.type = ha_number;
             entity.min = s->min.unsigned_value;
-            entity.max = s->max.unsigned_value;
+            entity.max = settings_get_unsigned_max(s, get_settings());
             break;
         case TYPE_SIGNED:
             entity.type = ha_number;

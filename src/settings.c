@@ -17,6 +17,7 @@
 #include "os_ext.h"
 #include "server_helpers.h"
 #include "cert.h"
+#include "cfw.h"
 
 int tc_log_level(void)
 {
@@ -418,7 +419,7 @@ static void option_map_init(uint8_t settingsId)
     OPTION_UNSIGNED("toniebox.max_vol_hdp", &settings->toniebox.max_vol_hdp, 3, 0, 3, "Limit headphone volume", "0=25%, 1=50%, 2=75%, 3=100%", LEVEL_BASIC)
     OPTION_BOOL("toniebox.slap_enabled", &settings->toniebox.slap_enabled, TRUE, "Slap to skip", "Enable track skip via slapping gesture", LEVEL_BASIC)
     OPTION_BOOL("toniebox.slap_back_left", &settings->toniebox.slap_back_left, FALSE, "Slap direction", "Determine slap direction for skipping track: False for left-backward, True for left-forward", LEVEL_BASIC)
-    OPTION_ENUM("toniebox.led", &settings->toniebox.led, 0, 6, "LED brightness", "0=on, 1=off, 2=dimmed; custom firmware only: 5=off permanently, 6=dimmed permanently", "0=On|1=Off|2=Dimmed|5=Off permanently|6=Dimmed permanently", LEVEL_BASIC)
+    OPTION_ENUM("toniebox.led", &settings->toniebox.led, 0, 6, "LED brightness", "0=on, 1=off, 2=dimmed", "0=On|1=Off|2=Dimmed|5=Off permanently|6=Dimmed permanently", LEVEL_BASIC)
     OPTION_BOOL("toniebox.overrideFields", &settings->toniebox.overrideFields, FALSE, "Override unknown fields", "Override unknown fields 2 + 6", LEVEL_EXPERT)
     OPTION_UNSIGNED("toniebox.field2", &settings->toniebox.field2, 7, 0, UINT32_MAX, "Field 2", "Unknown Toniebox setting, default 7", LEVEL_EXPERT)
     OPTION_UNSIGNED("toniebox.field6", &settings->toniebox.field6, 1, 0, UINT32_MAX, "Field 6", "Unknown Toniebox setting, default 1", LEVEL_EXPERT)
@@ -1644,6 +1645,11 @@ static bool settings_value_listed(const char *values, uint32_t value)
     return false;
 }
 
+uint32_t settings_get_unsigned_max(const setting_item_t *opt, const settings_t *settings)
+{
+    return opt->ptr == &settings->toniebox.led ? cfw_led_max(settings) : opt->max.unsigned_value;
+}
+
 bool settings_set_unsigned_id(const char *item, uint32_t value, uint8_t settingsId)
 {
     if (!item)
@@ -1657,7 +1663,7 @@ bool settings_set_unsigned_id(const char *item, uint32_t value, uint8_t settings
         return false;
     }
 
-    if (value < opt->min.unsigned_value || value > opt->max.unsigned_value || (opt->values != NULL && !settings_value_listed(opt->values, value)))
+    if (value < opt->min.unsigned_value || value > settings_get_unsigned_max(opt, get_settings_id(settingsId)) || (opt->values != NULL && !settings_value_listed(opt->values, value)))
     {
         TRACE_ERROR("  %s = %u out of bounds\r\n", opt->option_name, value);
         return false;

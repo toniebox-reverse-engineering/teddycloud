@@ -723,6 +723,8 @@ uint32_t settings_get_unsigned_id(const char *item, uint8_t settingsId);
 bool settings_set_unsigned(const char *item, uint32_t value);
 bool settings_set_unsigned_ovl(const char *item, uint32_t value, const char *overlay_name);
 bool settings_set_unsigned_id(const char *item, uint32_t value, uint8_t settingsId);
+/* the highest value of opt that can be set with these settings */
+uint32_t settings_get_unsigned_max(const setting_item_t *opt, const settings_t *settings);
 
 /**
  * @brief Retrieves the value of a floating point setting item.

@@ -291,8 +291,8 @@ error_t handleApiAssignUnknown(HttpConnection *connection, const char_t *uri, co
     return httpOkResponse(connection);
 }
 
-/* "0=On|1=Off" -> "values": [{"value": 0, "label": "On"}, ...] */
-static void settings_add_values_json(cJSON *jsonEntry, const char *values)
+/* "0=On|1=Off" -> "values": [{"value": 0, "label": "On"}, ...], without the values above max */
+static void settings_add_values_json(cJSON *jsonEntry, const char *values, uint32_t max)
 {
     cJSON *jsonValues = cJSON_AddArrayToObject(jsonEntry, "values");
     char *list = osAllocMem(osStrlen(values) + 1);
@@ -311,7 +311,7 @@ static void settings_add_values_json(cJSON *jsonEntry, const char *values)
             *next++ = '\0';
         }
         char *sep = osStrchr(item, '=');
-        if (sep != NULL)
+        if (sep != NULL && strtoul(item, NULL, 10) <= max)
         {
             *sep = '\0';
             cJSON *jsonValue = cJSON_CreateObject();
@@ -405,10 +405,11 @@ error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const c
             cJSON_AddNumberToObject(jsonEntry, "value", settings_get_unsigned_ovl(opt->option_name, overlay));
             cJSON_AddNumberToObject(jsonEntry, "valueInit", opt->init.unsigned_value);
             cJSON_AddNumberToObject(jsonEntry, "min", opt->min.unsigned_value);
-            cJSON_AddNumberToObject(jsonEntry, "max", opt->max.unsigned_value);
+            uint32_t max = settings_get_unsigned_max(opt, get_settings_ovl(overlay));
+            cJSON_AddNumberToObject(jsonEntry, "max", max);
             if (opt->values != NULL)
             {
-                settings_add_values_json(jsonEntry, opt->values);
+                settings_add_values_json(jsonEntry, opt->values, max);
             }
             break;
         case TYPE_SIGNED:
