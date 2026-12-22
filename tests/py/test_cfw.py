@@ -71,7 +71,7 @@ def persist():
 
 def set_setting(name, value, overlay=None):
     value = str(value).lower() if isinstance(value, bool) else str(value)
-    assert api("POST", f"/api/settings/set/{name}" + (f"?overlay={overlay}" if overlay else ""), value)[0] == 200
+    assert api("POST", f"/api/settings/set/{name}" + (f"?overlay={overlay}" if overlay else ""), value) == (200, "OK")
     persist()
 
 
@@ -1006,18 +1006,6 @@ def test_settings_index():
     led = next(o for o in options if o["ID"] == "toniebox.led")
     assert led["values"] == [{"value": 0, "label": "On"}, {"value": 1, "label": "Off"}, {"value": 2, "label": "Dimmed"},
                              {"value": 5, "label": "Off permanently"}, {"value": 6, "label": "Dimmed permanently"}]
-
-
-def test_text_setting_can_be_emptied():
-    try:
-        set_setting("cfw.firmware.github_repo", "owner/name")
-        set_setting("cfw.firmware.github_repo", "")
-        assert setting_value("cfw.firmware.github_repo") == ""
-        # an empty number is no value
-        assert api("POST", "/api/settings/set/cfw.box.speaker_limit", "") == (400, "invalid value")
-        assert setting_value("cfw.box.speaker_limit") == "9"
-    finally:
-        reset_setting("cfw.firmware.github_repo")
 
 
 def test_github_needs_a_repository():

@@ -608,8 +608,8 @@ static void apply_setting(const char *item, uint8_t settingsId, bool derive_dirs
 
 error_t handleApiSettingsSet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
-    const char *response = "invalid value";
-    uint_t statusCode = 400;
+    char response[256];
+    osSprintf(response, "ERROR");
     const char *item = &uri[18];
 
     char_t data[BODY_BUFFER_SIZE];
@@ -644,25 +644,22 @@ error_t handleApiSettingsSet(HttpConnection *connection, const char_t *uri, cons
             TRACE_DEBUG("got overlay '%s'\r\n", overlay);
         }
 
-        /* an empty value is valid for a text setting only */
-        setting_item_t *opt = settings_get_by_name_ovl(item, overlay);
-        if (opt == NULL)
+        bool success = false;
+        if (size > 0)
         {
-            response = "unknown setting";
-            statusCode = 404;
+            success = settings_set_by_string_ovl(item, data, overlay);
         }
-        else if ((size > 0 || opt->type == TYPE_STRING) && settings_set_by_string_ovl(item, data, overlay))
+
+        if (success)
         {
             uint8_t settingsId = get_overlay_id(overlay);
             apply_setting(item, settingsId, settingsId > 0);
-            response = "OK";
-            statusCode = 200;
+            osStrcpy(response, "OK");
         }
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(response));
-    connection->response.statusCode = statusCode;
-    return httpWriteResponseString(connection, (char_t *)response, false);
+    return httpWriteResponseString(connection, response, false);
 }
 error_t handleApiSettingsReset(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
