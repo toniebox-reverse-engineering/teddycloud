@@ -3019,6 +3019,28 @@ error_t handleApiDirectoryCreate(HttpConnection *connection, const char_t *uri, 
     return httpWriteResponseString(connection, message, false);
 }
 
+/* the reason why path was not deleted; the file system functions only tell that it failed */
+static const char *deleteErrorText(const char *path, error_t error)
+{
+    if (!fsDirExists(path))
+    {
+        return fsFileExists(path) ? error2text(error) : "it does not exist";
+    }
+
+    bool empty = true;
+    FsDirEntry entry;
+    FsDir *dir = fsOpenDir(path);
+    while (dir != NULL && empty && fsReadDir(dir, &entry) == NO_ERROR)
+    {
+        empty = !osStrcmp(entry.name, ".") || !osStrcmp(entry.name, "..");
+    }
+    if (dir != NULL)
+    {
+        fsCloseDir(dir);
+    }
+    return empty ? error2text(error) : "the directory is not empty";
+}
+
 error_t handleApiDirectoryDelete(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char overlay[16];
@@ -3056,9 +3078,10 @@ error_t handleApiDirectoryDelete(HttpConnection *connection, const char_t *uri, 
 
     if (err != NO_ERROR)
     {
+        const char *reason = deleteErrorText(pathAbsolute, err);
         statusCode = 500;
-        osSnprintf(message, sizeof(message), "Error deleting directory '%s', error %s", path, error2text(err));
-        TRACE_ERROR("Error deleting directory '%s' -> '%s', error %s\r\n", path, pathAbsolute, error2text(err));
+        osSnprintf(message, sizeof(message), "Error deleting directory '%s': %s", path, reason);
+        TRACE_ERROR("Error deleting directory '%s' -> '%s': %s\r\n", path, pathAbsolute, reason);
     }
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
     connection->response.statusCode = statusCode;
@@ -3105,9 +3128,10 @@ error_t handleApiFileDelete(HttpConnection *connection, const char_t *uri, const
 
     if (err != NO_ERROR)
     {
+        const char *reason = deleteErrorText(pathAbsolute, err);
         statusCode = 500;
-        osSnprintf(message, sizeof(message), "Error deleting file '%s', error %s", path, error2text(err));
-        TRACE_ERROR("Error deleting file '%s' -> '%s', error %s\r\n", path, pathAbsolute, error2text(err));
+        osSnprintf(message, sizeof(message), "Error deleting '%s': %s", path, reason);
+        TRACE_ERROR("Error deleting '%s' -> '%s': %s\r\n", path, pathAbsolute, reason);
     }
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
     connection->response.statusCode = statusCode;
