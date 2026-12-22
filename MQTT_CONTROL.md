@@ -33,6 +33,7 @@ When a Toniebox connects, the following HA entities are created automatically.
 | Charger          | binary_sensor   | Charger connected                  |
 | TagValid         | sensor          | Valid tag placed                   |
 | TagInvalid       | sensor          | Invalid tag placed                 |
+| TagRequested     | sensor          | rUID of the tag the box last asked the cloud API for; also works without RTNL |
 | ContentAudioId   | sensor          | Audio ID of current content        |
 | ContentTitle     | sensor          | Title of current content           |
 | ContentDuration  | sensor          | Length in seconds, 0 if unknown    |

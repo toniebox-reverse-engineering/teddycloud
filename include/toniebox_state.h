@@ -16,6 +16,8 @@ void tbs_box_removed(uint8_t overlay_id);
 
 void tbs_tag_placed(client_ctx_t *client_ctx, uint64_t uid, bool valid);
 void tbs_tag_removed(client_ctx_t *client_ctx, uint64_t uid, bool valid);
+/* a box asked the cloud API for a tag: the only sign of a placed tag from boxes that send no RTNL */
+void tbs_tag_requested(client_ctx_t *client_ctx, const char *ruid);
 void tbs_knock(client_ctx_t *client_ctx, bool forward);
 void tbs_tilt(client_ctx_t *client_ctx, bool forward);
 void tbs_playback(client_ctx_t *client_ctx, toniebox_state_playback_t playback);

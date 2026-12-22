@@ -1174,6 +1174,13 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
     ha_add(ha_box_instance, &entity);
 
     memset(&entity, 0x00, sizeof(entity));
+    entity.id = "TagRequested";
+    entity.name = "Tag Requested";
+    entity.type = ha_sensor;
+    entity.stat_t = "%s/TagRequested";
+    ha_add(ha_box_instance, &entity);
+
+    memset(&entity, 0x00, sizeof(entity));
     entity.id = "VolUp";
     entity.name = "Volume Up";
     entity.type = ha_event;

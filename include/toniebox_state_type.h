@@ -1,5 +1,6 @@
 #pragma once
 
+#include <time.h>
 #include "toniefile.h"
 
 typedef enum
@@ -54,6 +55,8 @@ typedef struct
     uint32_t audio_id;
     bool custom;
     bool placed; /* on the box right now; uid and valid still tell the last one after it was removed */
+    char requested_ruid[17]; /* of the last TagRequested event */
+    time_t requested_time;
 } toniebox_state_tag_t;
 
 typedef struct
