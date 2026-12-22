@@ -853,8 +853,8 @@ void readTrackPositions(tonie_info_t *tonieInfo, FsFile *file)
                 TRACE_ERROR("Invalid Opus Version %" PRIu8 " at %" PRIuSIZE ", %s\r\n", buffer[4], filePos, tonieInfo->contentPath);
                 break;
             }
-            if (buffer[5] != 0)
-            { // Header Type
+            if ((buffer[5] & ~0x04) != 0)
+            { // Header Type, a short last track starts at the page that ends the stream
                 hasError = true;
                 TRACE_ERROR("Invalid Header Type %" PRIu8 " at %" PRIuSIZE ", %s\r\n", buffer[5], filePos, tonieInfo->contentPath);
                 break;

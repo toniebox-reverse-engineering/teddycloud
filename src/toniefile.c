@@ -49,6 +49,7 @@ struct toniefile_s
     /* toniefile_finish: the next packet that can fill the block ends the stream */
     bool finishing;
     bool finished;
+    uint64_t end_position; /* of the last sample of the source */
 };
 
 static void toniefile_comment_add(uint8_t *buffer, size_t *length, const char *str)
@@ -190,7 +191,7 @@ toniefile_t *toniefile_create(const char *fullPath, uint32_t audio_id, bool appe
         'O', 'p', 'u', 's', 'H', 'e', 'a', 'd',                         // "OpusHead" string
         1,                                                              // Version
         OPUS_CHANNELS,                                                  // Channel count
-        0x38, 0x01,                                                     // Pre-skip
+        OPUS_PRE_SKIP & 0xFF, OPUS_PRE_SKIP >> 8,                       // Pre-skip
         OPUS_SAMPLING_RATE & 0xFF, OPUS_SAMPLING_RATE >> 8, 0x00, 0x00, // Original sample rate; 0xFFFFFFF implies unknown
         0, 0,                                                           // Output gain
         0                                                               // Channel mapping family
@@ -372,6 +373,8 @@ error_t toniefile_finish(toniefile_t *ctx)
 {
     int16_t silence[OPUS_CHANNELS * OPUS_FRAME_SIZE] = {0};
     ctx->finishing = true;
+    /* the encoder delays the audio by the pre-skip, the last samples are still inside of it */
+    ctx->end_position = ctx->ogg_granule_position + ctx->audio_frame_used + OPUS_PRE_SKIP;
     /* a packet that cannot fill the block exactly leaves room for one more, so a few frames always do */
     for (int frame = 0; frame < 8 && !ctx->finished; frame++)
     {
@@ -521,7 +524,7 @@ error_t toniefile_encode(toniefile_t *ctx, int16_t *sample_buffer, size_t sample
                 frame_payload -= OPUS_PACKET_MINSIZE;
                 frame_payload_minified = true;
             }
-            bool last = ctx->finishing && !frame_payload_minified;
+            bool last = ctx->finishing && !frame_payload_minified && ctx->ogg_granule_position + OPUS_FRAME_SIZE >= ctx->end_position;
             if (frame_payload < OPUS_PACKET_MINSIZE - 1)
             {
                 TRACE_ERROR("Not enough space in this block, mini=%X, frame_payload=%i, page_remain=%i, reconstructed=%i\r\n", frame_payload_minified, frame_payload, page_remain, reconstructed);
@@ -596,6 +599,12 @@ error_t toniefile_encode(toniefile_t *ctx, int16_t *sample_buffer, size_t sample
             op.b_o_s = 0;
             op.e_o_s = last;
             op.granulepos = ctx->ogg_granule_position;
+            if (last)
+            {
+                /* players cut the silence behind the source off, but not more than the last packet */
+                uint64_t packet_start = ctx->ogg_granule_position - frames;
+                op.granulepos = ctx->end_position > packet_start ? ctx->end_position : packet_start;
+            }
             op.packetno = ctx->ogg_packet_count;
 
             ctx->ogg_packet_count++;
@@ -963,9 +972,9 @@ error_t ffmpeg_stream(char source[][PATH_LEN], size_t source_len, const bool_t *
             {
                 toniefile_skip_cuts(cuts, cuts_len, &next_cut, *current_source);
                 TRACE_INFO("Encoded all sources\r\n");
-                if (isStream && toniefile_finish(taf) != NO_ERROR)
+                if (toniefile_finish(taf) != NO_ERROR)
                 {
-                    TRACE_WARNING("Could not end the stream with an end of stream page\r\n");
+                    TRACE_WARNING("Could not end the TAF with an end of stream page\r\n");
                 }
             }
             break;

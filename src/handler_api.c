@@ -3059,6 +3059,10 @@ error_t handleApiPcmUpload(HttpConnection *connection, const char_t *uri, const 
         if (ctx.taf)
         {
             TRACE_INFO("[TAF] Ended encoding\r\n");
+            if (toniefile_finish(ctx.taf) != NO_ERROR)
+            {
+                TRACE_WARNING("[TAF] Could not end the TAF with an end of stream page\r\n");
+            }
             toniefile_close(ctx.taf);
         }
         osFreeMem(filename);
