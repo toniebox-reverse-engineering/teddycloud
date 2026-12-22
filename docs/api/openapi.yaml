@@ -24,6 +24,7 @@ info:
       the `tc_web_session` cookie that `POST /api/auth/login` sets. Routes marked
       `security: []` are reachable without login.
     - The `/cache/`, `/content/` and `/v1`, `/v2`, `/v3` routes are not part of this document.
+    - The server serves this document itself at `/api/openapi.json`, as JSON, with the same content as the `openapi.json` file in the repository.
   contact:
     name: TeddyCloud project
     url: https://github.com/toniebox-reverse-engineering/teddycloud

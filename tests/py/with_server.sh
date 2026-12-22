@@ -138,6 +138,8 @@ cp -a "$TEMPLATE/." "$SANDBOX/"
 rm -f "$SANDBOX/.complete"
 # the web UI is a symlink, so the template stays relocatable (and cacheable)
 [ -d "$WEB_UI" ] && ln -s "$WEB_UI" "$SANDBOX/data/www/web"
+# the static files shipped in contrib (such as the OpenAPI document at /api/openapi.json) are not in the template
+[ -d "$REPO_ROOT/contrib/data/www/api" ] && ln -s "$REPO_ROOT/contrib/data/www/api" "$SANDBOX/data/www/api"
 export TC_SANDBOX="$SANDBOX" TC_TEMPLATE="$TEMPLATE" # TC_TEMPLATE: tests may cache things signed by the template CA (box certs) there
 
 start_server "$SANDBOX"
