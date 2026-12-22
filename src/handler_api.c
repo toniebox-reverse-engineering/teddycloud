@@ -29,6 +29,7 @@
 #include "cache.h"
 #include "libraryMeta.h"
 #include "mutex_manager.h"
+#include "ogg_track.h"
 #include "zip_writer.h"
 
 error_t parsePostData(HttpConnection *connection, char_t *post_data, size_t buffer_size)
@@ -2173,14 +2174,7 @@ static error_t handleApiContentTrackExport(HttpConnection *connection, const cha
             error = ERROR_FAILURE;
             break;
         }
-        if (chapter > 0)
-        {
-            error = fsCopyFileRange(src, 4096, 4096 + 512, dst);
-        }
-        if (error == NO_ERROR)
-        {
-            error = fsCopyFileRange(src, start_off, end_off, dst);
-        }
+        error = oggTrackExport(src, start_off, end_off, dst);
         fclose(dst);
         if (error != NO_ERROR)
         {
