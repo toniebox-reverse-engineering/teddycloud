@@ -555,7 +555,12 @@ Socket *socketOpenEx(NetContext *context, uint_t type, uint_t protocol)
  * joinable threads. Nothing joins a task, and a joinable thread keeps its stack mapped after it ended until it is
  * joined: every task that ends (a stream, a TAP being generated) left its stack, 8 MB by default, of address space
  * behind. A detached one gives it back when it ends. As Cyclone's, it takes neither the name nor the parameters.
+ *
+ * musl (Alpine) gives a thread only 128 KB of stack by default. The requests run in tasks, and encoding a TAF needs
+ * more than that. The 8 MB of glibc stay.
  */
+#define TASK_STACK_SIZE_MIN (2 * 1024 * 1024)
+
 OsTaskId osCreateTask(const char_t *name, OsTaskCode taskCode, void *arg, const OsTaskParameters *params)
 {
     (void)name;
@@ -565,7 +570,16 @@ OsTaskId osCreateTask(const char_t *name, OsTaskCode taskCode, void *arg, const 
     int ret = pthread_attr_init(&attr);
     if (ret == 0)
     {
+        size_t stack_size = 0;
         ret = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (ret == 0)
+        {
+            ret = pthread_attr_getstacksize(&attr, &stack_size);
+        }
+        if (ret == 0 && stack_size < TASK_STACK_SIZE_MIN)
+        {
+            ret = pthread_attr_setstacksize(&attr, TASK_STACK_SIZE_MIN);
+        }
         if (ret == 0)
         {
             ret = pthread_create(&thread, &attr, (void *(*)(void *))taskCode, arg);
