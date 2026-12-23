@@ -978,6 +978,18 @@ error_t settings_save()
     return err;
 }
 
+error_t settings_save_overlays()
+{
+    mutex_lock(MUTEX_SETTINGS);
+    /* The server's settings are not written here, so what is changed and unsaved there stays so */
+    bool config_changed = Settings_Overlay[0].internal.config_changed;
+    error_t err = settings_save_ovl(true);
+    Settings_Overlay[0].internal.config_changed = config_changed;
+    mutex_unlock(MUTEX_SETTINGS);
+
+    return err;
+}
+
 static error_t settings_save_ovl(bool overlay)
 {
     char_t *config_path = (!overlay ? config_file_path : config_overlay_file_path);
