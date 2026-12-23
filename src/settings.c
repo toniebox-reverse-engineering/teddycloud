@@ -1071,7 +1071,7 @@ static error_t settings_save_ovl(bool overlay)
     free(content);
     if (error != NO_ERROR)
     {
-        TRACE_ERROR("Could not write %s, keeping the old one\r\n", config_path);
+        TRACE_ERROR("Could not write %s\r\n", config_path);
         return error;
     }
     settings_remember_file_time(overlay);

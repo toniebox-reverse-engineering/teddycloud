@@ -86,6 +86,12 @@ void test_fs_replace_file(void)
 
     assert(fsReplaceFile("missing/a.ini", "new", 3) != NO_ERROR);
 
+    /* the new content is complete, but cannot replace the target */
+    assert(mkdir("dir.ini", 0700) == 0);
+    assert(fsReplaceFile("dir.ini", "new", 3) != NO_ERROR);
+    assert_content("dir.ini.tmp", "new", 3);
+    assert(remove("dir.ini.tmp") == 0 && rmdir("dir.ini") == 0);
+
     assert(remove("link.ini") == 0 && remove("a.ini") == 0);
     assert(chdir(before_dir) == 0 && rmdir(dir) == 0);
 }

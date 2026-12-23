@@ -310,9 +310,10 @@ error_t fsReplaceFile(const char_t *path, const void *data, size_t length)
         }
         if (error == NO_ERROR)
         {
+            /* Without a rename the file is copied. The target may be cut off if that fails, so the .tmp stays. */
             error = fsMoveFile(tmp_path, target, true);
         }
-        if (error != NO_ERROR)
+        else
         {
             fsDeleteFile(tmp_path);
         }
