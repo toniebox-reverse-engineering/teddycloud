@@ -846,6 +846,11 @@ error_t httpServerTlsInitCallback(HttpConnection *connection, TlsContext *tlsCon
 error_t httpServerBoxTlsInitCallback(HttpConnection *connection, TlsContext *tlsContext)
 {
     settings_t *settings = get_settings(); // Overlay is currently unknown and settings in the context empty
+    /* The context is from the connection that had this slot before. Until the
+       first request tells which box this is, it must not count as that one. */
+    mutex_lock(MUTEX_CLIENT_CTX);
+    osMemset(&connection->private.client_ctx, 0x00, sizeof(client_ctx_t));
+    mutex_unlock(MUTEX_CLIENT_CTX);
     TlsClientAuthMode authMode = TLS_CLIENT_AUTH_OPTIONAL;
     error_t error = httpServerConfigureTls(tlsContext, authMode);
 
