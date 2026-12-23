@@ -36,7 +36,7 @@ static long status_field(const char *name)
 static void ending_task(void *arg)
 {
     (void)arg;
-    osDeleteTask(OS_SELF_TASK_ID);
+    osDeleteTask((OsTaskId)OS_SELF_TASK_ID);
 }
 
 /* Tasks that end themselves (a stream, a TAP being generated) give their stack back: nothing joins a task, and a
@@ -92,7 +92,7 @@ static void stack_size_task(void *arg)
     task_stack_size = size;
     pthread_cond_signal(&task_done);
     pthread_mutex_unlock(&task_mutex);
-    osDeleteTask(OS_SELF_TASK_ID);
+    osDeleteTask((OsTaskId)OS_SELF_TASK_ID);
 }
 
 /* Encoding a TAF in a task needs more stack than the 128 KB a thread has by default with musl (Alpine, #589). */
