@@ -469,7 +469,7 @@ int_t main(int argc, char *argv[])
 #else
         TRACE_WARNING("Encode %" PRIuSIZE " files to '%s'\r\n", options.multisource_size, options.encode);
         size_t current_source = 0;
-        int_t error = ffmpeg_convert(options.multisource, options.multisource_size, NULL, &current_source, options.encode, options.skip_seconds);
+        int_t error = ffmpeg_convert(options.multisource, options.multisource_size, NULL, NULL, 0, &current_source, options.encode, options.skip_seconds);
         exit(error);
 #endif
     }

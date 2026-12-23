@@ -60,6 +60,13 @@ typedef struct
     bool_t sweep;
 } ffmpeg_stream_ctx_t;
 
+/* a track that starts inside a source: at this many samples (48 kHz, per channel) from its start */
+typedef struct
+{
+    size_t source;
+    uint64_t sample;
+} toniefile_cut_t;
+
 toniefile_t *toniefile_create(const char *fullPath, uint32_t audio_id, bool append, int32_t size);
 error_t toniefile_close(toniefile_t *ctx);
 error_t toniefile_encode(toniefile_t *ctx, int16_t *sample_buffer, size_t samples_available);
@@ -72,7 +79,9 @@ FILE *ffmpeg_decode_audio_start(const char *input_source);
 FILE *ffmpeg_decode_audio_start_skip(const char *input_source, size_t skip_seconds, size_t skip_bytes);
 error_t ffmpeg_decode_audio_end(FILE *ffmpeg_pipe, error_t error);
 error_t ffmpeg_decode_audio(FILE *ffmpeg_pipe, int16_t *buffer, size_t size, size_t *blocks_read);
-/* join may be NULL; join[i] set means source i continues the track of source i - 1 instead of starting a new one */
-error_t ffmpeg_stream(char source[][PATH_LEN], size_t source_len, const bool_t *join, size_t *current_source, const char *target_taf, size_t skip_seconds, bool_t *active, bool_t *sweep, bool_t append, bool_t isStream);
-error_t ffmpeg_convert(char source[][PATH_LEN], size_t source_len, const bool_t *join, size_t *current_source, const char *target_taf, size_t skip_seconds);
+/* join may be NULL; join[i] set means source i continues the track of source i - 1 instead of starting a new one.
+   cuts may be NULL; they start a new track inside a source and are sorted by source, then by sample. A cut at or
+   behind the end of its source starts no track. */
+error_t ffmpeg_stream(char source[][PATH_LEN], size_t source_len, const bool_t *join, const toniefile_cut_t *cuts, size_t cuts_len, size_t *current_source, const char *target_taf, size_t skip_seconds, bool_t *active, bool_t *sweep, bool_t append, bool_t isStream);
+error_t ffmpeg_convert(char source[][PATH_LEN], size_t source_len, const bool_t *join, const toniefile_cut_t *cuts, size_t cuts_len, size_t *current_source, const char *target_taf, size_t skip_seconds);
 void ffmpeg_stream_task(void *param);

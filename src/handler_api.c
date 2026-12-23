@@ -2644,6 +2644,69 @@ error_t taf_encode_end(void *in_ctx)
     return NO_ERROR;
 }
 
+/* "<source index>:<seconds>", the seconds with up to three decimals and more than 0. Digits only, like
+   join: no sign, no blanks, no exponent. */
+static bool encode_parse_split(const char *value, size_t source_len, toniefile_cut_t *cut)
+{
+    const char *p = value;
+    uint64_t source = 0;
+    uint64_t seconds = 0;
+    uint64_t millis = 0;
+    size_t digits = 0;
+
+    for (; isdigit((unsigned char)*p); p++, digits++)
+    {
+        source = source * 10 + (uint64_t)(*p - '0');
+        if (digits >= 9)
+        {
+            return false;
+        }
+    }
+    if (digits == 0 || *p != ':' || source >= source_len)
+    {
+        return false;
+    }
+    p++;
+    for (digits = 0; isdigit((unsigned char)*p); p++, digits++)
+    {
+        seconds = seconds * 10 + (uint64_t)(*p - '0');
+        /* 9 digits are more than 30 years, and keep the sample count far from an overflow */
+        if (digits >= 9)
+        {
+            return false;
+        }
+    }
+    if (digits == 0)
+    {
+        return false;
+    }
+    if (*p == '.')
+    {
+        p++;
+        uint64_t scale = 100;
+        for (digits = 0; isdigit((unsigned char)*p); p++, digits++)
+        {
+            if (digits >= 3)
+            {
+                return false;
+            }
+            millis += (uint64_t)(*p - '0') * scale;
+            scale /= 10;
+        }
+        if (digits == 0)
+        {
+            return false;
+        }
+    }
+    if (*p != '\0' || (seconds == 0 && millis == 0))
+    {
+        return false;
+    }
+    cut->source = (size_t)source;
+    cut->sample = seconds * OPUS_SAMPLING_RATE + millis * OPUS_SAMPLING_RATE / 1000;
+    return true;
+}
+
 error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char overlay[16];
@@ -2798,6 +2861,41 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
                 tracks--;
             }
         }
+        /* split=<n>:<seconds> (repeatable): a new track starts that many seconds into source n */
+        toniefile_cut_t cuts[TONIEFILE_MAX_TRACKS];
+        size_t cuts_len = 0;
+        size_t split_count = queryCount(post_data, "split");
+        char split_value[48];
+        for (size_t i = 0; !refused && i < split_count; i++)
+        {
+            toniefile_cut_t cut;
+            split_value[0] = '\0';
+            if (!queryGetMulti(post_data, "split", split_value, sizeof(split_value), i) || !encode_parse_split(split_value, multisource_size, &cut))
+            {
+                osSnprintf(message, sizeof(message), "Invalid split '%.47s', must be <source index from 0 to %" PRIuSIZE ">:<seconds, more than 0>\r\n", split_value, multisource_size - 1);
+                refused = true;
+                break;
+            }
+            /* keep them sorted by source and position, the same one counts once */
+            size_t pos = 0;
+            while (pos < cuts_len && (cuts[pos].source < cut.source || (cuts[pos].source == cut.source && cuts[pos].sample < cut.sample)))
+            {
+                pos++;
+            }
+            if (pos < cuts_len && cuts[pos].source == cut.source && cuts[pos].sample == cut.sample)
+            {
+                continue;
+            }
+            tracks++;
+            if (cuts_len >= TONIEFILE_MAX_TRACKS)
+            {
+                /* more splits than tracks a box plays, refused below */
+                continue;
+            }
+            osMemmove(&cuts[pos + 1], &cuts[pos], (cuts_len - pos) * sizeof(cuts[0]));
+            cuts[pos] = cut;
+            cuts_len++;
+        }
         if (!refused && tracks > TONIEFILE_MAX_TRACKS)
         {
             osSnprintf(message, sizeof(message), "%" PRIuSIZE " tracks, a Toniebox plays at most %d. Join sources to combine tracks.\r\n", tracks, TONIEFILE_MAX_TRACKS);
@@ -2815,7 +2913,7 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
 
         TRACE_INFO("Encode %" PRIuSIZE " files as %" PRIuSIZE " tracks to %s\r\n", multisource_size, tracks, targetAbsolute);
         size_t current_source = 0;
-        error = ffmpeg_convert(multisource, multisource_size, join, &current_source, targetAbsolute, 0);
+        error = ffmpeg_convert(multisource, multisource_size, join, cuts, cuts_len, &current_source, targetAbsolute, 0);
         osFreeMem(targetAbsolute);
         osFreeMem(multisource);
         if (error != NO_ERROR)
