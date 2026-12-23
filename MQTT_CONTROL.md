@@ -35,6 +35,7 @@ When a Toniebox connects, the following HA entities are created automatically.
 | TagInvalid       | sensor          | Invalid tag placed                 |
 | ContentAudioId   | sensor          | Audio ID of current content        |
 | ContentTitle     | sensor          | Title of current content           |
+| ContentDuration  | sensor          | Length in seconds, 0 if unknown    |
 | ContentPicture   | image           | Cover image of current content     |
 | LastSeen         | sensor          | Last box check-in timestamp        |
 

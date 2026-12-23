@@ -1237,6 +1237,15 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
     ha_add(ha_box_instance, &entity);
 
     memset(&entity, 0x00, sizeof(entity));
+    entity.id = "ContentDuration";
+    entity.name = "Content Duration";
+    entity.type = ha_sensor;
+    entity.dev_class = "duration";
+    entity.unit_of_meas = "s";
+    entity.stat_t = "%s/ContentDuration";
+    ha_add(ha_box_instance, &entity);
+
+    memset(&entity, 0x00, sizeof(entity));
     entity.id = "ContentPicture";
     entity.name = "Content Picture";
     entity.type = ha_image;
