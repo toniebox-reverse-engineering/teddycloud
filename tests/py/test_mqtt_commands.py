@@ -79,6 +79,8 @@ class Broker:
         self.armed = None
         self.sent_armed = threading.Event()
         self.published = {}
+        self.subscriptions = []
+        self.suback_delay = 0
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
@@ -91,8 +93,11 @@ class Broker:
                 elif kind == 0x80:  # SUBSCRIBE: grant QoS 0 for each topic filter
                     filters, pos = 0, 2
                     while pos < len(body):
-                        pos += 2 + int.from_bytes(body[pos:pos + 2], "big") + 1
+                        length = int.from_bytes(body[pos:pos + 2], "big")
+                        self.subscriptions.append(body[pos + 2:pos + 2 + length].decode())
+                        pos += 2 + length + 1
                         filters += 1
+                    time.sleep(self.suback_delay)
                     self.write(b"\x90" + remaining_length(2 + filters) + body[:2] + b"\x00" * filters)
                     self.subscribed.set()
                 elif kind == 0x30:  # PUBLISH from the client
