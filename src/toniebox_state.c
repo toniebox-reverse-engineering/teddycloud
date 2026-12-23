@@ -157,6 +157,19 @@ bool tbs_cmd_stop(uint8_t overlay_id)
     return false;
 }
 
+/* A box setting changed by a command is written to the config right away. Nothing else saves it:
+   the web interface writes the config itself after a change, a command from Home Assistant has no
+   such step, and the value was gone with the next restart. Only the settings of the boxes are
+   written: a command for a box must not save what was changed on the server and is not saved yet. */
+static void tbs_cmd_setting_changed(const char *event)
+{
+    if (settings_save_overlays() != NO_ERROR)
+    {
+        TRACE_WARNING("The changed box setting could not be saved, it is lost with the next restart\r\n");
+    }
+    sse_sendEvent("cmd", event, true);
+}
+
 bool tbs_cmd_set_vol_limit_spk(uint8_t overlay_id, uint32_t level)
 {
     if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS || level > 3)
@@ -170,7 +183,7 @@ bool tbs_cmd_set_vol_limit_spk(uint8_t overlay_id, uint32_t level)
     }
     TRACE_INFO("Setting speaker volume limit to %" PRIu32 " on overlay %" PRIu8 "\r\n", level, overlay_id);
     settings_set_unsigned_id("toniebox.max_vol_spk", level, overlay_id);
-    sse_sendEvent("cmd", "vol_limit_spk", true);
+    tbs_cmd_setting_changed("vol_limit_spk");
     return true;
 }
 
@@ -187,7 +200,7 @@ bool tbs_cmd_set_vol_limit_hdp(uint8_t overlay_id, uint32_t level)
     }
     TRACE_INFO("Setting headphone volume limit to %" PRIu32 " on overlay %" PRIu8 "\r\n", level, overlay_id);
     settings_set_unsigned_id("toniebox.max_vol_hdp", level, overlay_id);
-    sse_sendEvent("cmd", "vol_limit_hdp", true);
+    tbs_cmd_setting_changed("vol_limit_hdp");
     return true;
 }
 
@@ -204,7 +217,7 @@ bool tbs_cmd_set_led(uint8_t overlay_id, uint32_t mode)
     }
     TRACE_INFO("Setting LED mode to %" PRIu32 " on overlay %" PRIu8 "\r\n", mode, overlay_id);
     settings_set_unsigned_id("toniebox.led", mode, overlay_id);
-    sse_sendEvent("cmd", "led", true);
+    tbs_cmd_setting_changed("led");
     return true;
 }
 
@@ -221,7 +234,7 @@ bool tbs_cmd_set_slap_enabled(uint8_t overlay_id, bool enabled)
     }
     TRACE_INFO("Setting slap enabled to %s on overlay %" PRIu8 "\r\n", enabled ? "true" : "false", overlay_id);
     settings_set_bool_id("toniebox.slap_enabled", enabled, overlay_id);
-    sse_sendEvent("cmd", "slap_enabled", true);
+    tbs_cmd_setting_changed("slap_enabled");
     return true;
 }
 
@@ -238,6 +251,6 @@ bool tbs_cmd_set_slap_dir(uint8_t overlay_id, bool back_left)
     }
     TRACE_INFO("Setting slap direction to %s on overlay %" PRIu8 "\r\n", back_left ? "back-left" : "forw-left", overlay_id);
     settings_set_bool_id("toniebox.slap_back_left", back_left, overlay_id);
-    sse_sendEvent("cmd", "slap_dir", true);
+    tbs_cmd_setting_changed("slap_dir");
     return true;
 }
