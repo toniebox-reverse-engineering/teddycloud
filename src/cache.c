@@ -176,6 +176,12 @@ static cache_entry_t *cache_find_by_url(const char *url)
 
 cache_entry_t *cache_add(const char *url)
 {
+    /* a picture of this server (e.g. /custom_img/...) needs no copy and cannot be downloaded */
+    if (osStrncasecmp(url, "http://", 7) != 0 && osStrncasecmp(url, "https://", 8) != 0)
+    {
+        return NULL;
+    }
+
     const char *cachePath = get_settings()->internal.cachedirfull;
 
     if (cachePath == NULL || !fsDirExists(cachePath))
