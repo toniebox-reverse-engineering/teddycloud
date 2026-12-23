@@ -456,6 +456,7 @@ error_t handleApiTrigger(HttpConnection *connection, const char_t *uri, const ch
 {
     const char *item = &uri[5];
     char response[256];
+    bool saved = true;
 
     osSprintf(response, "FAILED");
 
@@ -482,11 +483,12 @@ error_t handleApiTrigger(HttpConnection *connection, const char_t *uri, const ch
     else if (!strcmp(item, "triggerWriteConfig"))
     {
         TRACE_INFO("Triggered WriteConfig\r\n");
-        osSprintf(response, "OK");
-        settings_save();
+        saved = (settings_save() == NO_ERROR);
+        osSprintf(response, saved ? "OK" : "ERROR");
     }
 
     httpInitResponseHeader(connection);
+    connection->response.statusCode = saved ? 200 : 500;
     connection->response.contentType = "text/plain";
     connection->response.contentLength = osStrlen(response);
 
