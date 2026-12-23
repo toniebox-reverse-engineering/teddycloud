@@ -2937,6 +2937,26 @@
                 "boxVersion": {
                   "type": "integer",
                   "description": "Hardware: 0 unknown, 1 CC3200, 2 CC3235, 3 ESP32, 4 TB2."
+                },
+                "currentTag": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Tag on the box. `null` without one, after the playback stopped, after a restart of the server until the box reports a tag, and always for a box that does not send its log (RTNL).",
+                  "properties": {
+                    "ruid": {
+                      "type": "string",
+                      "description": "16-character tag ID."
+                    },
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ruid",
+                    "valid"
+                  ]
                 }
               },
               "required": [
@@ -2944,7 +2964,8 @@
                 "commonName",
                 "boxName",
                 "boxModel",
-                "boxVersion"
+                "boxVersion",
+                "currentTag"
               ]
             }
           }

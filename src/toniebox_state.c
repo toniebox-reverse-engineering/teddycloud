@@ -21,6 +21,20 @@ toniebox_state_t *get_toniebox_state_id(uint8_t id)
     return &Box_State_Overlay[id];
 }
 
+void tbs_box_removed(uint8_t overlay_id)
+{
+    if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS)
+    {
+        return;
+    }
+    /* only the tags: a running stream keeps a pointer to its box state */
+    for (size_t i = overlay_id; i + 1 < MAX_OVERLAYS; i++)
+    {
+        Box_State_Overlay[i].tag = Box_State_Overlay[i + 1].tag;
+    }
+    osMemset(&Box_State_Overlay[MAX_OVERLAYS - 1].tag, 0, sizeof(toniebox_state_tag_t));
+}
+
 void tbs_tag_placed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 {
     client_ctx->state->tag.placed = true;

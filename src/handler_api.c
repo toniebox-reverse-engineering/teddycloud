@@ -5618,6 +5618,7 @@ error_t handleDeleteOverlay(HttpConnection *connection, const char_t *uri, const
         return ERROR_FAILURE;
     }
     settings_t *settings = get_settings_cn(overlay);
+    uint8_t overlay_id = settings->internal.overlayNumber;
     settings->internal.config_used = false;
     if (settings_save() != NO_ERROR)
     {
@@ -5628,6 +5629,7 @@ error_t handleDeleteOverlay(HttpConnection *connection, const char_t *uri, const
     /* The slot still carries the box's name and values; loading the saved files clears it, so the box
        starts over on its next connection. */
     settings_load();
+    tbs_box_removed(overlay_id);
     TRACE_INFO("Removed overlay %s\n", overlay);
 
     return httpOkResponse(connection);
