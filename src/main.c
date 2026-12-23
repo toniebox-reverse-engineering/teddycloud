@@ -207,6 +207,45 @@ void cbr_header(void *ctx, HttpClientContext *cloud_ctx, const char *header, con
     }
 }
 
+/* the token of --hash: 32 bytes as hex */
+static bool parse_token(const char *hex, uint8_t token[TONIE_AUTH_TOKEN_LENGTH])
+{
+    if (strlen(hex) != 2 * TONIE_AUTH_TOKEN_LENGTH || strspn(hex, "0123456789abcdefABCDEF") != strlen(hex))
+    {
+        TRACE_ERROR("--hash needs %d hex digits\r\n", 2 * TONIE_AUTH_TOKEN_LENGTH);
+        return false;
+    }
+    for (size_t pos = 0; pos < TONIE_AUTH_TOKEN_LENGTH; pos++)
+    {
+        char byte[3] = {hex[2 * pos], hex[2 * pos + 1], '\0'};
+        token[pos] = (uint8_t)strtoul(byte, NULL, 16);
+    }
+    return true;
+}
+
+/* the request of --url-test and --cloud-test, server NULL: the cloud of the settings */
+static int_t test_request(const char *server, int port, bool https, const char *uri, const char *hash)
+{
+    uint8_t token[TONIE_AUTH_TOKEN_LENGTH];
+    if (hash && !parse_token(hash, token))
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    settings_set_bool("cloud.enabled", true);
+
+    /* it's getting a bit complicated now */
+    client_ctx_t client_ctx = {
+        .settings = get_settings()};
+    cbr_ctx_t ctx = {
+        .client_ctx = &client_ctx};
+    req_cbr_t cbr = {
+        .ctx = &ctx,
+        .header = &cbr_header};
+
+    return cloud_request(server, port, https, uri, "", "GET", NULL, 0, hash ? token : NULL, &cbr);
+}
+
 void set_settings(const char *option)
 {
     // Option will be in the format "name=value"
@@ -293,7 +332,8 @@ int_t main(int argc, char *argv[])
                 {"generate-client-cert-tb2", required_argument, 0, 0x102},
                 {"add-to-settings", no_argument, 0, 0x103},
                 {"encode", required_argument, 0, 'e'},
-                {"encode_test", required_argument, 0, 'E'},
+                {"encode-test", required_argument, 0, 'E'},
+                {"encode_test", required_argument, 0, 'E'}, /* the name before, not the one in the help */
                 {"skip-seconds", required_argument, 0, 'S'},
                 {"esp32-hostpatch", required_argument, 0, 'P'},
                 {"esp32-portpatch", required_argument, 0, 0x104},
@@ -572,18 +612,7 @@ int_t main(int argc, char *argv[])
         TRACE_WARNING("URI: %s\n", uri);
         TRACE_WARNING("Protocol: %s\n", protocol == PROT_HTTP ? "HTTP" : "HTTPS");
 
-        settings_set_bool("cloud.enabled", true);
-
-        /* it's getting a bit complicated now */
-        client_ctx_t client_ctx = {
-            .settings = get_settings()};
-        cbr_ctx_t ctx = {
-            .client_ctx = &client_ctx};
-        req_cbr_t cbr = {
-            .ctx = &ctx,
-            .header = &cbr_header};
-
-        int_t error = cloud_request(hostname, port, protocol == PROT_HTTPS, uri, "", "GET", NULL, 0, (uint8_t *)options.hash, &cbr);
+        int_t error = test_request(hostname, port, protocol == PROT_HTTPS, uri, options.hash);
 
         free(hostname);
         free(uri);
@@ -604,7 +633,7 @@ int_t main(int argc, char *argv[])
         TRACE_WARNING("\r\n");
         tls_init();
 
-        int_t error = cloud_request_get(NULL, 0, options.cloud_test, "", (uint8_t *)options.hash, NULL);
+        int_t error = test_request(NULL, 0, true, options.cloud_test, options.hash);
         exit_cleanup(error);
     }
 
@@ -740,7 +769,7 @@ static void print_usage(char *argv[])
         "    Perform an internal encoding test on the specified file.\r\n"
         "\r\n"
         "  --config-set <NAME>=<VALUE>,<NAME2>=<VALUE2>,...\r\n"
-        "    Perform an internal encoding test on the specified file.\r\n"
+        "    Set settings for this run.\r\n"
         "\r\n",
 
         argv[0]);
