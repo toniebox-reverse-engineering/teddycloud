@@ -4,7 +4,7 @@
     "title": "TeddyCloud API",
     "version": "1.0.0",
     "summary": "HTTP API of the TeddyCloud web interface (/api routes).",
-    "description": "This document describes every route under `/api` that the TeddyCloud server\nregisters in `src/server.c`. It is the basis for tooling such as an MCP server.\n\nConventions used throughout:\n\n- Routes are matched by prefix on the server. A route such as `/api/trigger`\n  accepts `/api/triggerExit`, so each trigger action is listed as its own path.\n- Query parameters are read from the URL. Form fields (`application/x-www-form-urlencoded`)\n  are read from the request body for the routes marked as such.\n- Many file routes answer HTTP 200 with a plain-text body. The body is `OK` on\n  success; otherwise it starts with `Error`. Check the body, not only the status.\n- `overlay` selects a settings overlay (a separate TeddyCloud instance configuration).\n  When omitted the base settings are used.\n- `special=library` switches a file route to the library directory and\n  `special=custom_img` to the custom picture directory.\n- Authentication is optional. It is enforced only when web login protection is\n  enabled. Then a request needs a bearer token (`Authorization: Bearer <token>`) or\n  the `tc_web_session` cookie that `POST /api/auth/login` sets. Routes marked\n  `security: []` are reachable without login.\n- The `/cache/`, `/content/` and `/v1`, `/v2`, `/v3` routes are not part of this document.\n- The server serves this document itself at `/api/openapi.json`, as JSON, with the same content as the `openapi.json` file in the repository.\n",
+    "description": "This document describes every route under `/api` that the TeddyCloud server\nregisters in `src/server.c`. It is the basis for tooling such as an MCP server.\n\nConventions used throughout:\n\n- Routes are matched by prefix on the server. A route such as `/api/trigger`\n  accepts `/api/triggerExit`, so each trigger action is listed as its own path.\n  An unknown trigger action answers 200 with the body `FAILED`.\n- Query parameters are read from the URL. Form fields (`application/x-www-form-urlencoded`)\n  are read from the request body for the routes marked as such.\n- Check the status code. Only the login routes and the 401 of every protected route\n  answer errors as JSON. Otherwise an error is a plain-text message (400, 404, 409 or 500, as listed),\n  or a short HTML page when the request is badly formed (400) or something was not found (404).\n- Some errors get no answer at all: the server closes the connection. This happens when a\n  directory (`overlay`, `special`) is not usable, when a form body is 32 KiB or larger and\n  where a route says so.\n- Many JSON answers have the content type `text/json`, and files are sent as\n  `application/octet-stream` even if they hold JSON. The content types listed here are the ones sent.\n- Routes that send a file also accept a `Range` header and then answer 206.\n- `overlay` selects the settings of one box (its `ID` from `/api/getBoxes`).\n  When omitted or unknown the base settings are used.\n- `special=library` switches a file route to the library directory and\n  `special=custom_img` to the custom picture directory.\n- Authentication is optional. It is enforced only when web login protection is\n  enabled. Then a request needs a bearer token (`Authorization: Bearer <token>`) or\n  the `tc_web_session` cookie that `POST /api/auth/login` sets. Routes marked\n  `security: []` are reachable without login.\n- The `/cache/`, `/content/` and `/v1`, `/v2`, `/v3` routes are not part of this document.\n- The server serves this document itself at `/api/openapi.json`. In the repository it is\n  `contrib/data/www/api/openapi.json`.\n",
     "contact": {
       "name": "TeddyCloud project",
       "url": "https://github.com/toniebox-reverse-engineering/teddycloud"
@@ -35,14 +35,10 @@
   ],
   "security": [
     {
-      "bearerAuth": [
-
-      ]
+      "bearerAuth": []
     },
     {
-      "cookieAuth": [
-
-      ]
+      "cookieAuth": []
     }
   ],
   "tags": [
@@ -96,9 +92,7 @@
         "operationId": "getAuthStatus",
         "summary": "Read the web login state",
         "description": "Reports whether login protection is on and whether the caller is logged in. Does not require login.",
-        "security": [
-
-        ],
+        "security": [],
         "responses": {
           "200": {
             "description": "Login state.",
@@ -120,10 +114,8 @@
         ],
         "operationId": "login",
         "summary": "Log in with a username and password",
-        "description": "On success the response carries a bearer token and sets the `tc_web_session` cookie.\nRepeated failures from one client IP are rate limited.\n",
-        "security": [
-
-        ],
+        "description": "On success the response carries a bearer token and sets the `tc_web_session` cookie.\nAfter 5 failures one client IP is locked for 10 minutes (429).\n",
+        "security": [],
         "requestBody": {
           "required": true,
           "content": {
@@ -173,9 +165,7 @@
         "operationId": "logout",
         "summary": "End the current session",
         "description": "Ends the session of the bearer token or cookie and clears the cookie.",
-        "security": [
-
-        ],
+        "security": [],
         "responses": {
           "200": {
             "description": "Session ended.",
@@ -196,18 +186,8 @@
           "Auth"
         ],
         "operationId": "refreshAuthToken",
-        "summary": "Check that the current session is still valid",
-        "description": "Returns the user name of the current session. The route is public, but the handler requires a valid session.",
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
+        "summary": "Extend the current session",
+        "description": "Extends the session of the bearer token or cookie, renews the cookie if it holds this session, and returns the user name. Reachable without login, but answers 401 without a valid session.",
         "responses": {
           "200": {
             "description": "Session is valid.",
@@ -222,7 +202,8 @@
           "401": {
             "$ref": "#/components/responses/ApiError"
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/auth/users/get": {
@@ -242,6 +223,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -277,13 +261,17 @@
           "400": {
             "$ref": "#/components/responses/ApiError"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "409": {
             "$ref": "#/components/responses/ApiError"
           },
           "500": {
             "$ref": "#/components/responses/ApiError"
           }
-        }
+        },
+        "description": "At most 32 users. User names are compared without regard to case."
       }
     },
     "/api/auth/users/delete": {
@@ -317,6 +305,9 @@
           },
           "400": {
             "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           },
           "404": {
             "$ref": "#/components/responses/ApiError"
@@ -357,6 +348,9 @@
           },
           "400": {
             "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           },
           "404": {
             "$ref": "#/components/responses/ApiError"
@@ -407,6 +401,9 @@
           "400": {
             "$ref": "#/components/responses/ApiError"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "500": {
             "$ref": "#/components/responses/ApiError"
           }
@@ -420,7 +417,7 @@
         ],
         "operationId": "listPlugins",
         "summary": "List installed plugins",
-        "description": "Returns the folder names of the plugins directory.",
+        "description": "Returns the folder names of the plugins directory, an empty list when there is no such directory.",
         "responses": {
           "200": {
             "description": "Plugin folder names.",
@@ -434,6 +431,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -455,10 +455,10 @@
           {
             "name": "path",
             "in": "query",
-            "required": true,
-            "description": "Directory to list, relative to the content root.",
+            "description": "Directory to list, relative to the root directory.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": "/"
             }
           }
         ],
@@ -466,17 +466,18 @@
           "200": {
             "description": "Directory entries.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FileIndexV1"
                 }
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "description": "A directory that does not exist gives an empty list."
       }
     },
     "/api/fileIndexV2": {
@@ -486,7 +487,7 @@
         ],
         "operationId": "listFilesV2",
         "summary": "List a content directory with tag and listened data",
-        "description": "Like `listFiles`, plus TAF header data, listened state and hide flags.",
+        "description": "Like `listFiles`, plus TAF header data, listened state and hide flags. The list has a `..` entry; the `.json` file of a content file is left out. For a directory that does not exist the connection is closed without an answer.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Overlay"
@@ -497,10 +498,10 @@
           {
             "name": "path",
             "in": "query",
-            "required": true,
-            "description": "Directory to list, relative to the content root.",
+            "description": "Directory to list, relative to the root directory.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": "/"
             }
           }
         ],
@@ -508,15 +509,15 @@
           "200": {
             "description": "Directory entries.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FileIndexV2"
                 }
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -569,10 +570,18 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextOk"
+            "$ref": "#/components/responses/BinaryOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "`path` is missing. The body is an HTML page."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The file does not exist. The body is an HTML page."
           }
         }
       }
@@ -594,10 +603,10 @@
           {
             "name": "path",
             "in": "query",
-            "required": true,
-            "description": "Target directory, relative to the content root.",
+            "description": "Target directory, relative to the root directory.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": "/"
             }
           }
         ],
@@ -620,12 +629,17 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The directory does not exist (`invalid path: ...`) or the upload failed. In the latter case the body is `OK` nevertheless, so check the status."
           }
-        }
+        },
+        "description": "An existing file is overwritten."
       }
     },
     "/api/fileDelete": {
@@ -656,10 +670,14 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error deleting '<path>': <reason>`, for example `it does not exist`."
           }
         }
       }
@@ -705,10 +723,18 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "`source` or `target` is missing. The body is an HTML page."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error moving file ...`. An existing target is not overwritten."
           }
         }
       }
@@ -741,10 +767,18 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`path too long`, more than 256 bytes."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error creating directory ...`, also when it already exists."
           }
         }
       }
@@ -755,7 +789,7 @@
           "Files"
         ],
         "operationId": "deleteDirectory",
-        "summary": "Delete a directory",
+        "summary": "Delete an empty directory",
         "parameters": [
           {
             "$ref": "#/components/parameters/Overlay"
@@ -777,10 +811,14 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error deleting directory '<path>': <reason>`, for example `the directory is not empty` or `it does not exist`."
           }
         }
       }
@@ -795,6 +833,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
           }
         ],
         "requestBody": {
@@ -818,7 +859,8 @@
                     "items": {
                       "type": "string"
                     },
-                    "minItems": 1
+                    "minItems": 1,
+                    "maxItems": 99
                   }
                 }
               }
@@ -827,12 +869,31 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "description": "Body is `OK` and a line break.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "OK\r\n"
+                  ]
+                }
+              }
+            }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "`target` or `source` is missing, or a source file does not exist. The body is an HTML page."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The target already exists or the encoding failed."
           }
-        }
+        },
+        "description": "Each source file becomes one chapter. An existing target is not overwritten."
       }
     },
     "/api/pcmUpload": {
@@ -847,12 +908,15 @@
             "$ref": "#/components/parameters/Overlay"
           },
           {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
             "name": "path",
             "in": "query",
-            "required": true,
-            "description": "Target directory, relative to the content root.",
+            "description": "Target directory, relative to the root directory.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": "/"
             }
           },
           {
@@ -860,13 +924,14 @@
             "in": "query",
             "description": "Name of the new file.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": "unnamed"
             }
           },
           {
             "name": "uid",
             "in": "query",
-            "description": "Tag UID used to name the output.",
+            "description": "Accepted, but only logged.",
             "schema": {
               "type": "string"
             }
@@ -898,12 +963,17 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The directory does not exist (`invalid path: ...`) or the upload failed. In the latter case the body is `OK` nevertheless, so check the status."
           }
-        }
+        },
+        "description": "The PCM data is 16 bit little endian, stereo, 48 kHz. Each part of the upload becomes one chapter. An existing file is overwritten."
       }
     },
     "/api/tafUpload": {
@@ -913,25 +983,30 @@
         ],
         "operationId": "uploadTaf",
         "summary": "Upload a Tonie audio file (TAF)",
+        "description": "The file is stored under the file name of the part and overwrites an existing one, but `name` is the file that is checked. Send the same name in both, otherwise the answer is 500 and the uploaded file stays.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Overlay"
           },
           {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
             "name": "path",
             "in": "query",
-            "required": true,
-            "description": "Target directory, relative to the content root.",
+            "description": "Target directory, relative to the root directory.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": "/"
             }
           },
           {
             "name": "name",
             "in": "query",
-            "description": "File name to store. Defaults to `unnamed.taf`.",
+            "description": "Must be the same as the file name of the part.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": "unnamed.taf"
             }
           }
         ],
@@ -953,10 +1028,14 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The directory does not exist (`invalid path: ...`), `Upload failed`, or `TAF validation failed`; then the file called `name` is deleted."
           }
         }
       }
@@ -991,7 +1070,12 @@
                   },
                   "libroot": {
                     "type": "string",
-                    "description": "Library root relative to the content root."
+                    "enum": [
+                      "true",
+                      "false"
+                    ],
+                    "default": "false",
+                    "description": "`true` moves the file to the root of the library, every other value to its default subdirectory."
                   }
                 }
               }
@@ -1000,12 +1084,17 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextOk"
+            "$ref": "#/components/responses/BinaryOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The tag has no content file of its own, or it could not be moved. The body is an HTML page."
           }
-        }
+        },
+        "description": "A `ruid` that does not have 16 characters is answered with `OK`, but nothing is moved."
       }
     },
     "/api/getFile/ca.der": {
@@ -1028,8 +1117,11 @@
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1054,8 +1146,11 @@
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1082,7 +1177,7 @@
                   "file": {
                     "type": "string",
                     "format": "binary",
-                    "description": "The certificate. The file name of the part decides where it is stored."
+                    "description": "The certificate. The file name of the part is used."
                   }
                 }
               }
@@ -1091,12 +1186,17 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The certificate directory is not usable, or the upload failed; then the body is empty."
           }
-        }
+        },
+        "description": "The file is stored in the certificate directory. `ca.der`, `client.der` and `private.der` are also set as the client certificate of the box and loaded."
       }
     },
     "/api/esp32/extractCerts": {
@@ -1111,7 +1211,7 @@
             "name": "filename",
             "in": "query",
             "required": true,
-            "description": "Firmware file name in the firmware store.",
+            "description": "Firmware file name in the firmware directory. After the first `_` it must have the 12 hex digits of the MAC address, for example `ESP32_AABBCCDDEEFF.bin`.",
             "schema": {
               "type": "string"
             }
@@ -1128,12 +1228,25 @@
         ],
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "$ref": "#/components/responses/TextOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The file name is not valid. The body is an HTML page."
+          },
+          "409": {
+            "$ref": "#/components/responses/TextError",
+            "description": "Another certificate already exists and `overwrite` is not set."
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The certificates could not be extracted."
           }
-        }
+        },
+        "description": "Stores the certificates in a directory named after the MAC address, and in the certificate directory itself if it has none yet. Without `filename` the connection is closed without an answer."
       }
     },
     "/api/esp32/uploadFirmware": {
@@ -1161,12 +1274,28 @@
         },
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "description": "Name of the stored file, for `filename` of the other firmware routes.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`No file received`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The firmware directory is not usable or the upload failed."
           }
-        }
+        },
+        "description": "The file is stored under the file name of the part plus `.bin`; when that exists, `_1`, `_2` and so on is added before `.bin`."
       }
     },
     "/api/esp32/patchFirmware": {
@@ -1176,7 +1305,7 @@
         ],
         "operationId": "patchEsp32Firmware",
         "summary": "Patch a stored ESP32 firmware and download it",
-        "description": "Rewrites the server host, port and Wi-Fi credentials inside the firmware image and returns the patched file.",
+        "description": "Writes the CA certificate of this server into the firmware image, and the host name, port and Wi-Fi credentials if given, and returns the patched file. Without `filename` the connection is closed without an answer.",
         "parameters": [
           {
             "name": "filename",
@@ -1184,22 +1313,25 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
+            },
+            "description": "Firmware file name in the firmware directory. After the first `_` it must have the 12 hex digits of the MAC address, for example `ESP32_AABBCCDDEEFF.bin`."
           },
           {
             "name": "hostname",
             "in": "query",
             "description": "New TeddyCloud host name.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 31
             }
           },
           {
             "name": "hostname_old",
             "in": "query",
-            "description": "Host name to replace in the firmware.",
+            "description": "Host name to replace in the firmware. Omit for the original ones.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 31
             }
           },
           {
@@ -1228,7 +1360,7 @@
           "200": {
             "description": "Patched firmware image.",
             "content": {
-              "application/octet-stream": {
+              "binary/octet-stream": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -1236,8 +1368,12 @@
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The file name is not valid, the file does not exist, or patching failed. The body is an HTML page."
           }
         }
       }
@@ -1254,12 +1390,71 @@
           "200": {
             "description": "Contents of tonies.json.",
             "content": {
-              "application/json": {
+              "application/octet-stream": {
                 "schema": {
-                  "type": "object"
+                  "type": "array",
+                  "description": "Entries with the fields of `CustomTonie`.",
+                  "items": {
+                    "type": "object"
+                  }
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "There is no tonies.json. The body is an HTML page."
+          }
+        }
+      }
+    },
+    "/api/toniePicture": {
+      "get": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "getToniePicture",
+        "summary": "Read the picture of a tonie through this server",
+        "description": "Sends a picture of the tonies databases from the cache of this server and downloads it before if needed. The web UI cannot read the pictures from their original host (CORS). Other URLs are refused.",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "required": true,
+            "description": "Original picture URL, exactly as in `tonies.json` or `tonies.custom.json`.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture. The content type follows the file extension.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "`url` is missing, not a picture of the tonies databases, or could not be downloaded. The body is an HTML page."
           }
         }
       }
@@ -1271,7 +1466,7 @@
         ],
         "operationId": "searchToniesJson",
         "summary": "Search the tonies database",
-        "description": "Filters by model, series and episode. Empty filters match everything.",
+        "description": "Finds entries whose model, series or episode contains the text, without regard to case. An entry has to match one of the filters. At most 60 results, custom tonies first; without a filter the list is empty.",
         "parameters": [
           {
             "name": "searchModel",
@@ -1303,11 +1498,14 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/ToniesJsonEntry"
+                    "$ref": "#/components/schemas/TonieInfo"
                   }
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1321,12 +1519,23 @@
         "summary": "Download the latest tonies database from the cloud",
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextResult"
+            "description": "The update was started.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "Triggered tonies.json update"
+                  ]
+                }
+              }
+            }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "description": "Starts the download and answers at once."
       }
     },
     "/api/toniesJsonReload": {
@@ -1339,6 +1548,9 @@
         "responses": {
           "200": {
             "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1352,17 +1564,26 @@
         "summary": "List custom tonies",
         "responses": {
           "200": {
-            "description": "All custom tonie entries.",
+            "description": "All custom tonie entries. A file that cannot be read gives an empty list, then sent as `application/json`.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/CustomTonie"
                   }
                 }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "maxItems": 0
+                }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1374,7 +1595,7 @@
         ],
         "operationId": "upsertCustomTonies",
         "summary": "Add or update custom tonies by model",
-        "description": "Accepts one object or an array of objects. Each object needs a `model`.",
+        "description": "Accepts one object or an array of objects. An entry with the same `model` is replaced as a whole.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1402,6 +1623,9 @@
           "400": {
             "$ref": "#/components/responses/TextError"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "500": {
             "$ref": "#/components/responses/TextError"
           }
@@ -1420,18 +1644,30 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "models"
-                ],
-                "properties": {
-                  "models": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "models"
+                    ],
+                    "properties": {
+                      "models": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      }
+                    }
+                  },
+                  {
                     "type": "array",
+                    "minItems": 1,
                     "items": {
                       "type": "string"
                     }
                   }
-                }
+                ]
               }
             }
           }
@@ -1443,10 +1679,14 @@
           "400": {
             "$ref": "#/components/responses/TextError"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "500": {
             "$ref": "#/components/responses/TextError"
           }
-        }
+        },
+        "description": "Models that do not exist are ignored."
       }
     },
     "/api/toniesCustomJsonRename": {
@@ -1475,6 +1715,7 @@
                   },
                   "updateContentJson": {
                     "type": "boolean",
+                    "default": true,
                     "description": "Also update the model in content JSON files that use the old model."
                   }
                 }
@@ -1487,10 +1728,15 @@
             "$ref": "#/components/responses/TextOk"
           },
           "400": {
-            "$ref": "#/components/responses/TextError"
+            "$ref": "#/components/responses/TextError",
+            "description": "The payload is not valid or the target model already exists."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           },
           "404": {
-            "$ref": "#/components/responses/TextError"
+            "$ref": "#/components/responses/TextError",
+            "description": "The source model does not exist."
           },
           "500": {
             "$ref": "#/components/responses/TextError"
@@ -1503,7 +1749,7 @@
         "tags": [
           "Boxes"
         ],
-        "operationId": "listToniesboxesJson",
+        "operationId": "listTonieboxesJson",
         "summary": "List the tonieboxes database entries",
         "responses": {
           "200": {
@@ -1519,10 +1765,11 @@
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/TextError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "description": "When the file is missing the answer is 200 with an empty body."
       }
     },
     "/api/tonieboxesCustomJson": {
@@ -1530,23 +1777,27 @@
         "tags": [
           "Boxes"
         ],
-        "operationId": "getToniesboxesCustomJson",
+        "operationId": "getTonieboxesCustomJson",
         "summary": "Download the custom tonieboxes file",
         "responses": {
           "200": {
             "description": "Contents of the custom tonieboxes file.",
             "content": {
-              "application/json": {
+              "application/octet-stream": {
                 "schema": {
-                  "type": "object"
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
                 }
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "description": "The file is created with an empty list when it is missing."
       }
     },
     "/api/getBoxes": {
@@ -1560,12 +1811,15 @@
           "200": {
             "description": "Boxes.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BoxList"
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1580,24 +1834,21 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Overlay"
-          },
-          {
-            "$ref": "#/components/parameters/Special"
           }
         ],
         "responses": {
           "200": {
             "description": "Known tags.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TagIndex"
                 }
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1614,27 +1865,38 @@
             "$ref": "#/components/parameters/Overlay"
           },
           {
-            "$ref": "#/components/parameters/Special"
+            "$ref": "#/components/parameters/Ruid"
           },
           {
-            "$ref": "#/components/parameters/Ruid"
+            "name": "validate",
+            "in": "query",
+            "description": "`true` reads the whole audio file to check its hash and length, see `corrupt`.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Tag details.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TagInfoResponse"
                 }
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The tag is not known. The body is an HTML page."
           }
-        }
+        },
+        "description": "Without `ruid` the connection is closed without an answer."
       }
     },
     "/api/assignUnknown": {
@@ -1644,16 +1906,19 @@
         ],
         "operationId": "assignUnknownTag",
         "summary": "Assign the next unknown tag to a path",
-        "description": "The next tag that has no content is stored under the given path.",
+        "description": "The next unknown tag gets the given TAF file. Only one path is kept, a new one replaces it.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Overlay"
           },
           {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
             "name": "path",
             "in": "query",
             "required": true,
-            "description": "Content path to assign to the next unknown tag.",
+            "description": "TAF file relative to the root directory.",
             "schema": {
               "type": "string"
             }
@@ -1661,10 +1926,10 @@
         ],
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextOk"
+            "$ref": "#/components/responses/BinaryOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1695,7 +1960,7 @@
           {
             "name": "nolevel",
             "in": "query",
-            "description": "Include settings without a level when `true`.",
+            "description": "Include settings above the configured settings level when `true`.",
             "schema": {
               "type": "string",
               "enum": [
@@ -1709,14 +1974,18 @@
           "200": {
             "description": "Settings index.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SettingsIndex"
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "description": "Secret settings, such as private keys, are never listed."
       }
     },
     "/api/settings/get/{name}": {
@@ -1734,7 +2003,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "Setting name, for example `core.port`.",
+            "description": "Setting name, for example `core.server.http_port`.",
             "schema": {
               "type": "string"
             }
@@ -1751,10 +2020,15 @@
               }
             }
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "There is no such setting. The body is an HTML page."
           }
-        }
+        },
+        "description": "A secret setting answers 200 with `ERROR`."
       }
     },
     "/api/settings/set/{name}": {
@@ -1780,7 +2054,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The new value as plain text.",
+          "description": "The new value as plain text, less than 4096 bytes. Only a text setting can be empty.",
           "content": {
             "text/plain": {
               "schema": {
@@ -1791,18 +2065,18 @@
         },
         "responses": {
           "200": {
-            "description": "Body is `OK` when the value was accepted, `ERROR` otherwise.",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "OK",
-                    "ERROR"
-                  ]
-                }
-              }
-            }
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`invalid value`: the value was refused, for example because it is out of range."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`unknown setting`."
           }
         }
       }
@@ -1829,7 +2103,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Body is `OK` when the setting was reset, `ERROR` otherwise.",
+            "description": "Body is `OK` when the setting was reset, `ERROR` otherwise, for example for an unknown setting. The status is 200 in both cases.",
             "content": {
               "text/plain": {
                 "schema": {
@@ -1841,6 +2115,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1854,17 +2131,24 @@
         "summary": "Delete a settings overlay",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Overlay"
+            "name": "overlay",
+            "in": "query",
+            "description": "`ID` of the box, see `/api/getBoxes`.",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
           }
         ],
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TextOk"
+            "$ref": "#/components/responses/BinaryOk"
           },
-          "default": {
-            "$ref": "#/components/responses/ApiError"
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "description": "Forgets the box and its settings. Without `overlay`, or for one that does not exist, the connection is closed without an answer."
       }
     },
     "/api/stats": {
@@ -1878,12 +2162,15 @@
           "200": {
             "description": "Statistics.",
             "content": {
-              "application/json": {
+              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Stats"
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1905,6 +2192,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1926,6 +2216,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1940,7 +2233,10 @@
         "description": "Sets the exit flag. The process then ends with the user-quit return code.",
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TriggerResult"
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1955,7 +2251,10 @@
         "description": "Sets the exit flag. The process then ends with the user-restart return code.",
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TriggerResult"
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1969,7 +2268,10 @@
         "summary": "Reload the configuration file",
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TriggerResult"
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1983,7 +2285,10 @@
         "summary": "Write the current configuration to disk",
         "responses": {
           "200": {
-            "$ref": "#/components/responses/TriggerResult"
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           }
         }
       }
@@ -1995,7 +2300,7 @@
         ],
         "operationId": "subscribeEvents",
         "summary": "Subscribe to server-sent events",
-        "description": "Opens a `text/event-stream`. Each event has an `event` name and a JSON `data` line\nwith `type` set to the event name. A `keep-alive` event is sent regularly.\n\nEvent names: `knock`, `tilt`, `playback`, `cmd`, `pressed`, `charger`,\n`ContentAudioId`, `ContentTitle`, `keep-alive`.\n",
+        "description": "Opens a `text/event-stream`. Each event has an `event` name and a JSON `data` line\nwith `type` set to the event name and the value in `data`. A `keep-alive` event is sent every 15 seconds.\n\n`data` is a string, also for numbers:\n\n- `TagValid`, `TagInvalid`: UID of the tag that was placed, 16 hex digits\n- `playback`: `starting`, `started`, `stopped`\n- `ContentAudioId`, `ContentTitle`, `ContentPicture`, `ContentDuration` (seconds, 0 if unknown)\n- `VolumeLevel`, `VolumedB`\n- `BoxTilt-A`, `BoxTilt-B`: angle\n- `pressed`: `ear-big`, `ear-small`, `ear-big-double`, `ear-small-double`\n- `knock`, `tilt`: `forward`, `backward`\n- `charger`: `on`, `off`\n- `cmd`: name of a command that was sent to the box, for example `stop` or `led`\n- `keep-alive`: empty\n\n`rtnl-raw-log2` and `rtnl-raw-log3` carry the raw log entry of the box as an object in `data`.\n",
         "responses": {
           "200": {
             "description": "Event stream.",
@@ -2006,6 +2311,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "All 8 event streams are in use. The body is empty."
           }
         }
       }
@@ -2029,7 +2340,7 @@
       "Overlay": {
         "name": "overlay",
         "in": "query",
-        "description": "Settings overlay name. Omit for the base settings.",
+        "description": "`ID` of a box (see `/api/getBoxes`) to use its settings. Omit for the base settings; an unknown one also gives the base settings.",
         "schema": {
           "type": "string"
         }
@@ -2037,7 +2348,7 @@
       "Special": {
         "name": "special",
         "in": "query",
-        "description": "`library` uses the library directory, `custom_img` the custom picture directory.",
+        "description": "`library` uses the library directory, `custom_img` the custom picture directory. Omit for the content directory.",
         "schema": {
           "type": "string",
           "enum": [
@@ -2073,12 +2384,15 @@
           }
         }
       },
-      "TextResult": {
-        "description": "Body is `OK` on success. Otherwise the body starts with `Error` and names the failure.",
+      "BinaryOk": {
+        "description": "Body is `OK`. It is sent as `application/octet-stream`.",
         "content": {
-          "text/plain": {
+          "application/octet-stream": {
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "OK"
+              ]
             }
           }
         }
@@ -2094,7 +2408,7 @@
         }
       },
       "ApiError": {
-        "description": "Error with a JSON body. Login routes and protected routes use this shape.",
+        "description": "Error with a JSON body. Only the login routes use this shape.",
         "content": {
           "application/json": {
             "schema": {
@@ -2103,16 +2417,32 @@
           }
         }
       },
-      "TriggerResult": {
-        "description": "Body is `OK` when the action was started, `FAILED` otherwise.",
+      "Unauthorized": {
+        "description": "Login protection is on and the request has no valid session.",
         "content": {
-          "text/plain": {
+          "application/json": {
             "schema": {
-              "type": "string",
-              "enum": [
-                "OK",
-                "FAILED"
-              ]
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "The request is badly formed. The body is an HTML page.",
+        "content": {
+          "text/html": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Not found. The body is an HTML page.",
+        "content": {
+          "text/html": {
+            "schema": {
+              "type": "string"
             }
           }
         }
@@ -2152,11 +2482,16 @@
         ],
         "properties": {
           "username": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9_.-]+$"
           },
           "password": {
             "type": "string",
-            "format": "password"
+            "format": "password",
+            "minLength": 4,
+            "maxLength": 128
           }
         }
       },
@@ -2225,7 +2560,7 @@
           },
           "username": {
             "type": "string",
-            "description": "Empty when not logged in."
+            "description": "Empty without a valid session."
           },
           "envOverride": {
             "type": "boolean",
@@ -2319,7 +2654,8 @@
                 "name",
                 "date",
                 "size",
-                "isDirectory"
+                "isDirectory",
+                "desc"
               ],
               "properties": {
                 "name": {
@@ -2337,10 +2673,16 @@
                   "type": "boolean"
                 },
                 "has_cloud_auth": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Only present when true."
                 },
                 "desc": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "`TAF:<audio id>:<sha1>:<size>:<tracks>` for a TAF file, otherwise empty."
+                },
+                "tonieInfo": {
+                  "$ref": "#/components/schemas/TonieInfo",
+                  "description": "Only when the file or a content of the directory is found in the tonies databases."
                 }
               }
             }
@@ -2379,13 +2721,23 @@
                   "type": "boolean"
                 },
                 "listened": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Only for files, not with `special=custom_img`."
                 },
                 "hide": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Not for TAF files and not with `special=custom_img`."
                 },
                 "tafHeader": {
                   "$ref": "#/components/schemas/TafHeader"
+                },
+                "has_cloud_auth": {
+                  "type": "boolean",
+                  "description": "Only present when true."
+                },
+                "tonieInfo": {
+                  "$ref": "#/components/schemas/TonieInfo",
+                  "description": "Only when the file or a content of the directory is found in the tonies databases."
                 }
               }
             }
@@ -2394,7 +2746,7 @@
       },
       "TafHeader": {
         "type": "object",
-        "description": "Present for Tonie audio files.",
+        "description": "Only for TAF files.",
         "properties": {
           "audioId": {
             "type": "integer"
@@ -2415,9 +2767,17 @@
             }
           },
           "lengthSeconds": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Only present when known."
           }
-        }
+        },
+        "required": [
+          "audioId",
+          "sha1Hash",
+          "size",
+          "valid",
+          "trackSeconds"
+        ]
       },
       "CustomTonie": {
         "type": "object",
@@ -2426,14 +2786,20 @@
           "series"
         ],
         "properties": {
+          "no": {
+            "type": "string"
+          },
           "model": {
             "type": "string",
             "description": "Unique key of the entry."
           },
+          "title": {
+            "type": "string"
+          },
           "series": {
             "type": "string"
           },
-          "title": {
+          "episodes": {
             "type": "string"
           },
           "tracks": {
@@ -2441,6 +2807,23 @@
             "items": {
               "type": "string"
             }
+          },
+          "release": {
+            "type": [
+              "string",
+              "number"
+            ],
+            "description": "Stored as a string."
+          },
+          "language": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "pic": {
+            "type": "string",
+            "description": "Picture URL."
           },
           "audio_id": {
             "type": "array",
@@ -2464,39 +2847,40 @@
               "pattern": "^[0-9a-fA-F]{40}$"
             }
           }
-        }
+        },
+        "description": "The strings and lists that are left out are stored empty."
       },
-      "ToniesJsonEntry": {
+      "TonieInfo": {
         "type": "object",
         "required": [
-          "tonieInfo"
+          "tracks",
+          "model",
+          "series",
+          "episode",
+          "picture"
         ],
         "properties": {
-          "tonieInfo": {
-            "type": "object",
-            "properties": {
-              "model": {
-                "type": "string"
-              },
-              "series": {
-                "type": "string"
-              },
-              "episode": {
-                "type": "string"
-              },
-              "picture": {
-                "type": "string"
-              },
-              "language": {
-                "type": "string"
-              },
-              "tracks": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
+          },
+          "model": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "episode": {
+            "type": "string"
+          },
+          "picture": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string",
+            "description": "Not present when the model is not in the tonies databases."
           }
         }
       },
@@ -2516,9 +2900,16 @@
             "type": "array",
             "items": {
               "type": "number"
-            }
+            },
+            "minItems": 3,
+            "maxItems": 3
           }
-        }
+        },
+        "required": [
+          "id",
+          "name",
+          "img_src"
+        ]
       },
       "BoxList": {
         "type": "object",
@@ -2542,8 +2933,19 @@
                 },
                 "boxModel": {
                   "type": "string"
+                },
+                "boxVersion": {
+                  "type": "integer",
+                  "description": "Hardware: 0 unknown, 1 CC3200, 2 CC3235, 3 ESP32, 4 TB2."
                 }
-              }
+              },
+              "required": [
+                "ID",
+                "commonName",
+                "boxName",
+                "boxModel",
+                "boxVersion"
+              ]
             }
           }
         }
@@ -2572,6 +2974,10 @@
           "exists": {
             "type": "boolean"
           },
+          "corrupt": {
+            "type": "boolean",
+            "description": "The audio file is damaged. With `validate=true` its hash and length are checked as well."
+          },
           "live": {
             "type": "boolean"
           },
@@ -2580,6 +2986,10 @@
           },
           "hasCloudAuth": {
             "type": "boolean"
+          },
+          "isOriginalTonie": {
+            "type": "boolean",
+            "description": "True for an original tonie, false for a custom tag (its auth is all zero). Omitted when this is not known: no auth is known for the tag, or `cloud_override` is set."
           },
           "hide": {
             "type": "boolean"
@@ -2597,19 +3007,45 @@
             }
           },
           "lengthSeconds": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Only present when known."
           },
           "audioUrl": {
             "type": "string"
           },
           "downloadTriggerUrl": {
-            "type": "string"
+            "type": "string",
+            "description": "Only present when there is no content yet and the cloud may be used. Empty when no auth is known."
+          },
+          "redownloadUrl": {
+            "type": "string",
+            "description": "Only present when the cached content can be downloaded from the cloud again."
+          },
+          "tonieInfo": {
+            "$ref": "#/components/schemas/TonieInfo"
           },
           "sourceInfo": {
-            "type": "object",
-            "description": "Tonie entry for the tag, as in the tonies database."
+            "$ref": "#/components/schemas/TonieInfo",
+            "description": "Only present when the content belongs to another tonie than the tag."
           }
-        }
+        },
+        "required": [
+          "ruid",
+          "uid",
+          "type",
+          "valid",
+          "exists",
+          "corrupt",
+          "live",
+          "nocloud",
+          "hasCloudAuth",
+          "hide",
+          "claimed",
+          "source",
+          "trackSeconds",
+          "audioUrl",
+          "tonieInfo"
+        ]
       },
       "TagInfoResponse": {
         "type": "object",
@@ -2617,7 +3053,10 @@
           "tagInfo": {
             "$ref": "#/components/schemas/TagInfo"
           }
-        }
+        },
+        "required": [
+          "tagInfo"
+        ]
       },
       "TagIndex": {
         "type": "object",
@@ -2653,7 +3092,12 @@
                 "value": {
                   "type": "number"
                 }
-              }
+              },
+              "required": [
+                "ID",
+                "description",
+                "value"
+              ]
             }
           }
         }
@@ -2676,7 +3120,14 @@
           "memory_used": {
             "type": "integer"
           }
-        }
+        },
+        "required": [
+          "total_entries",
+          "exists_entries",
+          "total_files",
+          "total_size",
+          "memory_used"
+        ]
       },
       "CacheFlushResult": {
         "type": "object",
@@ -2687,7 +3138,11 @@
           "deleted_files": {
             "type": "integer"
           }
-        }
+        },
+        "required": [
+          "message",
+          "deleted_files"
+        ]
       },
       "SettingsIndex": {
         "type": "object",
@@ -2705,16 +3160,20 @@
       },
       "Setting": {
         "type": "object",
-        "description": "One setting. Numeric and string fields depend on `type`.",
+        "description": "One setting. The JSON type of the values depends on `type`. A few internal settings are lists; they have no `type` and no values here.",
         "required": [
           "ID",
-          "type",
-          "value"
+          "shortname",
+          "description",
+          "label",
+          "overlayed",
+          "internal",
+          "level"
         ],
         "properties": {
           "ID": {
             "type": "string",
-            "description": "Setting name, for example `core.port`."
+            "description": "Setting name, for example `core.server.http_port`."
           },
           "shortname": {
             "type": "string"
@@ -2732,7 +3191,8 @@
             "type": "boolean"
           },
           "level": {
-            "type": "integer"
+            "type": "integer",
+            "description": "0 none, 1 basic, 2 detail, 3 expert."
           },
           "type": {
             "type": "string",
@@ -2742,8 +3202,7 @@
               "int",
               "hex",
               "string",
-              "float",
-              "desc"
+              "float"
             ]
           },
           "value": {
