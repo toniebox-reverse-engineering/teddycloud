@@ -680,13 +680,18 @@ static void restoreSourceIfNotCached(char ruid[17], const char *previousSource, 
     freeTonieInfo(tonieInfo);
 }
 
-/* The encoder ended with an error and there is no audio, e.g. as the radio station is offline or the file is broken.
-   The file has the TAF header and the block with the opus headers by then. When a source breaks off later, what the
-   box can still play is sent. */
-static bool streamFailed(const stream_ctx_t *stream_ctx, const char *streamFile)
+/* The file starts with the TAF header and the block with the opus headers, the encoder writes them at once. */
+static bool streamHasAudio(const char *streamFile)
 {
     uint32_t size = 0;
-    return stream_ctx->error != NO_ERROR && (fsGetFileSize(streamFile, &size) != NO_ERROR || size <= 2 * TONIEFILE_FRAME_SIZE);
+    return fsGetFileSize(streamFile, &size) == NO_ERROR && size > 2 * TONIEFILE_FRAME_SIZE;
+}
+
+/* The encoder ended with an error and there is no audio, e.g. as the radio station is offline or the file is broken.
+   When a source breaks off later, what the box can still play is sent. */
+static bool streamFailed(const stream_ctx_t *stream_ctx, const char *streamFile)
+{
+    return stream_ctx->error != NO_ERROR && !streamHasAudio(streamFile);
 }
 
 error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx, bool_t noPassword, int ruid_begin, cloudapi_t api, bool_t forceCloud)
@@ -816,7 +821,8 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         stream_ctx->taskParams.priority = 0;
         stream_ctx->taskId = osCreateTask(streamFileRel, &tap_generate_task, stream_ctx, &stream_ctx->taskParams);
 
-        while (!stream_ctx->active && !stream_ctx->quit && stream_ctx->error == NO_ERROR)
+        /* whether the first file can be played shows with its first audio; active: the file is not the one of an earlier try */
+        while (!stream_ctx->quit && !(stream_ctx->active && streamHasAudio(tonieInfo->contentPath)))
         {
             osDelayTask(100);
         }
@@ -825,11 +831,20 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         {
             /* a short playlist is already encoded and its .tmp moved to the final name */
             bool_t finished = stream_ctx->quit;
-            if (finished)
+            char *finishedFileRel = &tonieInfo->json._source_resolved[osStrlen(client_ctx->settings->internal.datadirfull)];
+            error_t response_error = httpExtSendResponseStream(connection, finished ? finishedFileRel : streamFileRel, !finished);
+            if (response_error == ERROR_NOT_FOUND && !finished)
             {
-                streamFileRel = &tonieInfo->json._source_resolved[osStrlen(client_ctx->settings->internal.datadirfull)];
+                /* the encoder got done just now: the .tmp was moved, or deleted after an error */
+                while (!stream_ctx->quit)
+                {
+                    osDelayTask(100);
+                }
+                if (stream_ctx->error == NO_ERROR)
+                {
+                    response_error = httpExtSendResponseStream(connection, finishedFileRel, false);
+                }
             }
-            error_t response_error = httpExtSendResponseStream(connection, streamFileRel, !finished);
             if (response_error == ERROR_NOT_FOUND)
             {
                 error = ERROR_NOT_FOUND; /* the encoder failed meanwhile and deleted the file */

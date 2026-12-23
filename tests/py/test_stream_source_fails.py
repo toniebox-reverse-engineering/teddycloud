@@ -103,3 +103,61 @@ def test_source_that_cannot_be_played(box, source):
         assert sock.recv(4096).split(b" ")[1] == b"404"
     finally:
         sock.close()
+
+
+@pytest.fixture
+def ffmpeg():
+    """Replaces ffmpeg by a script, to say when it sends audio and when it fails."""
+    path = Path(SANDBOX) / "bin" / "ffmpeg"
+    path.parent.mkdir(exist_ok=True)
+
+    def script(commands):
+        path.write_text("#!/bin/sh\n" + commands + "\n")
+        path.chmod(0o755)
+
+    yield script
+    path.unlink(missing_ok=True)
+
+
+def request_playlist(box, name):
+    LIBRARY.mkdir(parents=True, exist_ok=True)
+    (LIBRARY / f"{name}.mp3").write_bytes(b"read by the ffmpeg script only")
+    (LIBRARY / f"{name}.tap").write_text(json.dumps({
+        "type": "tap", "audio_id": 0x5F900000, "filepath": f"lib://{name}_tap.taf", "name": name,
+        "files": [{"filepath": f"lib://{name}.mp3", "name": "1"}]}))
+    status, text = web("POST", f"/content/json/set/{RUID}", "source=" + quote(f"lib://{name}.tap"))
+    assert status == 200, text
+
+    sock = box.connect()
+    sock.settimeout(15)
+    answer = b""
+    try:
+        sock.sendall((f"GET /v2/content/{RUID} HTTP/1.1\r\nHost: {box.host}\r\nUser-Agent: {box.user_agent}\r\n"
+                      f"Authorization: {profiles.AUTHORIZATION}\r\n\r\n").encode())
+        while b"\r\n\r\n" not in answer:
+            answer += sock.recv(65536)
+        head, _, body = answer.partition(b"\r\n\r\n")
+        length = int(head.lower().split(b"content-length: ")[1].split(b"\r\n")[0])
+        while len(body) < length:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            body += chunk
+    except TimeoutError:
+        pytest.fail(f"no complete answer, got {len(answer)} bytes")
+    finally:
+        sock.close()
+    return int(head.split(b" ")[1]), body
+
+
+def test_playlist_that_fails_after_the_start(box, ffmpeg):
+    ffmpeg("sleep 1\nexit 1")
+    assert request_playlist(box, "late_error")[0] == 404
+
+
+def test_playlist_that_is_done_while_the_box_waits(box, ffmpeg):
+    """Shorter than one block of the TAF, so there is nothing to send before the end."""
+    ffmpeg("head -c 19200 /dev/zero\nsleep 1")
+    status, body = request_playlist(box, "late_end")
+    assert status == 200
+    assert body == (LIBRARY / "late_end_tap.taf").read_bytes()
