@@ -5412,33 +5412,27 @@ error_t handleApiCacheStats(HttpConnection *connection, const char_t *uri, const
 error_t handleApiPluginsGet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     cJSON *pluginNames = cJSON_CreateArray();
-    cJSON_AddItemToObject(cJSON_CreateObject(), "plugins", pluginNames);
+    /* no folder, no plugins: an error without a response only drops the connection */
     FsDir *dir = fsOpenDir(client_ctx->settings->internal.pluginsdirfull);
     if (dir)
     {
-        while (true)
+        FsDirEntry entry;
+        while (fsReadDir(dir, &entry) == NO_ERROR)
         {
-            FsDirEntry entry;
-            if (fsReadDir(dir, &entry) != NO_ERROR)
-            {
-                fsCloseDir(dir);
-                break;
-            }
             if (osStrcmp(entry.name, ".") == 0 || osStrcmp(entry.name, "..") == 0)
             {
                 continue;
             }
             if ((entry.attributes & FS_FILE_ATTR_DIRECTORY) == FS_FILE_ATTR_DIRECTORY)
             {
-                cJSON *pluginName = cJSON_CreateString(entry.name);
-                cJSON_AddItemToArray(pluginNames, pluginName);
+                cJSON_AddItemToArray(pluginNames, cJSON_CreateString(entry.name));
             }
         }
-
-        char *pluginJson = cJSON_Print(pluginNames);
-        httpPrepareHeader(connection, "application/json; charset=utf-8", osStrlen(pluginJson));
-        cJSON_Delete(pluginNames);
-        return httpWriteResponseString(connection, pluginJson, true);
+        fsCloseDir(dir);
     }
-    return ERROR_FAILURE;
+
+    char *pluginJson = cJSON_Print(pluginNames);
+    cJSON_Delete(pluginNames);
+    httpPrepareHeader(connection, "application/json; charset=utf-8", osStrlen(pluginJson));
+    return httpWriteResponseString(connection, pluginJson, true);
 }
