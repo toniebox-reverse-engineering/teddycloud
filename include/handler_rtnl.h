@@ -100,6 +100,8 @@ typedef enum
 } rtnl_log3_type;
 
 int32_t read_big_endian32(const uint8_t *buf);
+/* a path below the web root as URL with core.host_url, a URL as it is; to be freed */
+char *absolute_url(const char *url_or_path);
 
 error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);
 void rtnlEvent(HttpConnection *connection, TonieRtnlRPC *rpc, client_ctx_t *client_ctx);

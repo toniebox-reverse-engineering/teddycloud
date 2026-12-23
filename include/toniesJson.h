@@ -66,6 +66,8 @@ void tonies_startUpdateTask();
 void tonies_waitForUpdate();
 error_t toniesV2_update();
 error_t tonieboxes_update();
+/* the picture (URL or path) of a box model, to be freed; NULL if the model has none */
+char *tonieboxes_picture(const char *model);
 void tonies_readJson(char *source, toniesJson_item_t **retCache, size_t *retCount);
 void toniesV2_readJson(char *source, toniesV2Json_item_t **toniesCache, size_t *toniesCount);
 toniesJson_item_t *tonies_byAudioId(uint32_t audio_id);

@@ -126,7 +126,7 @@ static char *rtnl_field6_strdup(const TonieRtnlLog2 *log2, size_t offset)
     return out;
 }
 
-static char *absolute_url(const char *url_or_path)
+char *absolute_url(const char *url_or_path)
 {
     char *url = strdup(url_or_path);
 
