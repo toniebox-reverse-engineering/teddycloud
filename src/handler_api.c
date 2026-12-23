@@ -4694,8 +4694,9 @@ static error_t updateContentJsonFilesForRename(const char *fromModel, const char
             }
 
             contentJson_t contentJson = {0};
-            error_t loadErr = load_content_json(contentPath, &contentJson, false, settings);
-            if (loadErr == NO_ERROR && contentJson._valid && contentJson.tonie_model != NULL)
+            /* also a json of an older version, it is saved as the current one */
+            load_content_json(contentPath, &contentJson, false, settings);
+            if (contentJson.tonie_model != NULL)
             {
                 if (osStrlen(contentJson.tonie_model) > 0 && osStrcasecmp(contentJson.tonie_model, fromModel) == 0)
                 {
