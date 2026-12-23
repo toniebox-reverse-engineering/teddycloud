@@ -359,9 +359,10 @@ error_t multipart_handle(HttpConnection *connection, multipart_cbr_t *cbr, void 
     int save_end = 0;
     int payload_size = 0;
 
-    do
+    /* the request can arrive in pieces of any size: an empty buffer only means that the next piece has to be read */
+    while (true)
     {
-        if (!payload_size)
+        if (!leftover)
         {
             fetch = true;
         }
@@ -369,7 +370,13 @@ error_t multipart_handle(HttpConnection *connection, multipart_cbr_t *cbr, void 
         payload_size = leftover;
         if (fetch)
         {
-            size_t packet_size;
+            if (leftover >= DATA_SIZE)
+            {
+                TRACE_ERROR("multipart headers do not fit into the buffer\r\n");
+                return ERROR_INVALID_REQUEST;
+            }
+
+            size_t packet_size = 0;
             error_t error = httpReceive(connection, &buffer[leftover], DATA_SIZE - leftover, &packet_size, SOCKET_FLAG_DONT_WAIT);
             if (error != NO_ERROR)
             {
@@ -405,6 +412,7 @@ error_t multipart_handle(HttpConnection *connection, multipart_cbr_t *cbr, void 
                     /* if not, drop most of the buffer, keeping the last few bytes */
                     save_start = (payload_size > SAVE_SIZE) ? payload_size - SAVE_SIZE : 0;
                     save_end = payload_size;
+                    fetch = true;
                 }
             }
             else
@@ -479,12 +487,6 @@ error_t multipart_handle(HttpConnection *connection, multipart_cbr_t *cbr, void 
 
         case PARSE_BODY:
         {
-            if (!payload_size)
-            {
-                fetch = true;
-                break;
-            }
-
             int data_end = find_string(buffer, payload_size, 0, boundary);
 
             if (data_end >= 0)
@@ -535,9 +537,7 @@ error_t multipart_handle(HttpConnection *connection, multipart_cbr_t *cbr, void 
         {
             memmove(buffer, &buffer[save_start], leftover);
         }
-    } while (payload_size > 0);
-
-    return NO_ERROR;
+    }
 }
 
 /**
