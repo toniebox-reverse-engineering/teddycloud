@@ -1,5 +1,6 @@
 
 
+#include <ctype.h>
 #include "error_text.h"
 #include <sys/types.h>
 #include <time.h>
@@ -661,6 +662,96 @@ FILE *ffmpeg_decode_audio_start_skip(const char *input_source, size_t skip_secon
     return ffmpeg_pipe;
 #else
     return NULL;
+#endif
+}
+
+/* A plain number of seconds like 12.345000 at the start of a line, as samples. Digits only, not strtod:
+   that follows the locale and takes more than a plain number. */
+static bool_t ffmpeg_parse_seconds(const char *p, uint64_t *sample)
+{
+    uint64_t seconds = 0;
+    uint64_t micros = 0;
+    size_t digits = 0;
+    for (; isdigit((unsigned char)*p) && digits < 9; p++, digits++)
+    {
+        seconds = seconds * 10 + (uint64_t)(*p - '0');
+    }
+    if (digits == 0 || isdigit((unsigned char)*p))
+    {
+        return false;
+    }
+    if (*p == '.')
+    {
+        p++;
+        uint64_t scale = 100000;
+        for (; isdigit((unsigned char)*p); p++)
+        {
+            micros += (uint64_t)(*p - '0') * scale;
+            scale /= 10;
+        }
+    }
+    if (*p != '\0' && *p != '\r' && *p != '\n')
+    {
+        return false;
+    }
+    *sample = seconds * OPUS_SAMPLING_RATE + micros * OPUS_SAMPLING_RATE / 1000000;
+    return true;
+}
+
+error_t ffmpeg_read_chapters(const char *input_source, uint64_t *samples, size_t max, size_t *count)
+{
+    *count = 0;
+#ifdef FFMPEG_DECODING
+    char command[1024];
+    char quoted_source[sizeof(command)];
+    if (!osShellQuote(quoted_source, sizeof(quoted_source), input_source))
+    {
+        TRACE_ERROR("ffprobe source cannot be passed to the shell: %s\r\n", input_source);
+        return ERROR_INVALID_PARAMETER;
+    }
+    /* One line for each chapter with its start in seconds, like 12.345000. The starts are taken as they
+       are: in an MP3 or M4B they match the decoded audio. A file whose audio begins later than its other
+       streams, like a video, would need the start of the audio taken off. */
+    int written = snprintf(command, sizeof(command), "ffprobe -v error -show_entries chapter=start_time -of csv=p=0 -i %s", quoted_source);
+    if (written < 0 || (size_t)written >= sizeof(command))
+    {
+        TRACE_ERROR("ffprobe command too long for source\r\n");
+        return ERROR_INVALID_PARAMETER;
+    }
+    TRACE_INFO("ffprobe command: %s\r\n", command);
+
+    FILE *pipe = osPopen(command, "r");
+    if (pipe == NULL)
+    {
+        TRACE_ERROR("Could not open ffprobe pipe\r\n");
+        return ERROR_ABORTED;
+    }
+    char line[128];
+    while (fgets(line, sizeof(line), pipe) != NULL)
+    {
+        uint64_t sample;
+        /* a chapter at the very start is the track the source starts anyway */
+        if (!ffmpeg_parse_seconds(line, &sample) || sample == 0)
+        {
+            continue;
+        }
+        if (*count < max)
+        {
+            samples[*count] = sample;
+        }
+        (*count)++;
+    }
+    int error_code = osPclose(pipe);
+    if (error_code != 0)
+    {
+        TRACE_ERROR("ffprobe ended with code=%i for %s\r\n", error_code, input_source);
+        *count = 0;
+        return ERROR_ABORTED;
+    }
+    TRACE_INFO("%" PRIuSIZE " chapters start inside %s\r\n", *count, input_source);
+    return NO_ERROR;
+#else
+    return ERROR_NOT_IMPLEMENTED;
 #endif
 }
 
