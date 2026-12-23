@@ -4,9 +4,21 @@
  * and aborts on the first failure, which is enough for `make test_c` to
  * fail loudly and point at the exact check that broke.
  */
+#include <stdbool.h>
 #include <stdio.h>
 
 #include "tests.h"
+
+/* The trace macros ask settings.c, which isn't linked here. */
+int tc_log_level(void)
+{
+    return 0;
+}
+
+bool tc_log_color(void)
+{
+    return false;
+}
 
 typedef struct
 {
@@ -19,6 +31,7 @@ static const test_case_t tests[] = {
     {"os_shell_quote", test_os_shell_quote},
     {"os_chmod_owner_only", test_os_chmod_owner_only},
     {"fs_remove_filename", test_fs_remove_filename},
+    {"fs_replace_file", test_fs_replace_file},
     {"hex_encode", test_hex_encode},
     {"escape_string", test_escape_string},
     {"split_url", test_split_url},

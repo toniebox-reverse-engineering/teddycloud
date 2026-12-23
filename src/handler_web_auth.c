@@ -239,12 +239,7 @@ static bool save_users_unlocked(void)
     bool ok = false;
     if (body != NULL)
     {
-        FsFile *file = fsOpenFile(path, FS_FILE_MODE_WRITE | FS_FILE_MODE_CREATE | FS_FILE_MODE_TRUNC);
-        if (file != NULL)
-        {
-            ok = (fsWriteFile(file, body, osStrlen(body)) == NO_ERROR);
-            fsCloseFile(file);
-        }
+        ok = (fsReplaceFile(path, body, osStrlen(body)) == NO_ERROR);
         osFreeMem(body);
     }
     osFreeMem(path);

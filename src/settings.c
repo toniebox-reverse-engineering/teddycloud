@@ -983,12 +983,8 @@ static error_t settings_save_ovl(bool overlay)
     char_t *config_path = (!overlay ? config_file_path : config_overlay_file_path);
 
     TRACE_INFO("Save settings to %s\r\n", config_path);
-    FsFile *file = fsOpenFile(config_path, FS_FILE_MODE_WRITE | FS_FILE_MODE_TRUNC);
-    if (file == NULL)
-    {
-        TRACE_ERROR("Failed to open config file for writing\r\n");
-        return ERROR_DIRECTORY_NOT_FOUND;
-    }
+    char *content = NULL;
+    size_t length = 0;
 
     for (size_t i = 0; i < MAX_OVERLAYS; i++)
     {
@@ -1052,20 +1048,32 @@ static error_t settings_save_ovl(bool overlay)
                     buffer = custom_asprintf("");
                     break;
                 }
-                if (buffer)
+                size_t line_length = buffer ? osStrlen(buffer) : 0;
+                char *grown = buffer ? realloc(content, length + line_length + 1) : NULL;
+                if (grown)
                 {
-                    if (osStrlen(buffer) > 0)
-                    {
-                        fsWriteFile(file, buffer, osStrlen(buffer));
-                    }
-                    osFreeMem(buffer);
+                    content = grown;
+                    osMemcpy(&content[length], buffer, line_length);
+                    length += line_length;
                 }
+                osFreeMem(buffer);
                 osFreeMem(overlayPrefix);
+                if (!grown)
+                {
+                    free(content);
+                    return ERROR_OUT_OF_MEMORY;
+                }
             }
             pos++;
         }
     }
-    fsCloseFile(file);
+    error_t error = fsReplaceFile(config_path, content ? content : "", length);
+    free(content);
+    if (error != NO_ERROR)
+    {
+        TRACE_ERROR("Could not write %s, keeping the old one\r\n", config_path);
+        return error;
+    }
     settings_remember_file_time(overlay);
     Settings_Overlay[0].internal.config_changed = false;
 
