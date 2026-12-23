@@ -18,7 +18,7 @@ from test_hardening import BASE, REPO
 SPEC_PATH = REPO / "contrib" / "data" / "www" / "api" / "openapi.json"
 SPEC = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
 SANDBOX = os.environ.get("TC_SANDBOX")
-TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
+TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float), "null": type(None)}
 RUID = "0a0b0c30500304e0"
 
 # request, path in the spec (if it is another one), status
@@ -73,6 +73,8 @@ def problems(value, schema, at="body"):
     """The types and required fields that do not fit, no full JSON schema check."""
     schema = resolve(schema)
     kind = schema.get("type")
+    if isinstance(kind, list):  # one of several, e.g. an object or null
+        kind = next((name for name in kind if isinstance(value, TYPES[name])), kind[0])
     if kind and (not isinstance(value, TYPES[kind]) or (isinstance(value, bool) and kind != "boolean")):
         return [f"{at} is no {kind}: {value!r}"]
     found = []
