@@ -17,8 +17,11 @@ typedef struct
 error_t multipart_handle(HttpConnection *connection, multipart_cbr_t *cbr, void *multipart_ctx);
 
 int urldecode(char *dest, size_t dest_max, const char *src);
+/* false when the key is missing or its decoded value does not fit into data */
 bool queryGet(const char *query, const char *key, char *data, size_t data_len);
 bool queryGetMulti(const char *query, const char *key, char *data, size_t data_len, size_t skip_len);
+/* how often key is given; queryGetMulti also returns false for a value that does not fit, this tells the two apart */
+size_t queryCount(const char *query, const char *key);
 char_t *ipAddrToString(const IpAddr *ipAddr, char_t *str);
 char_t *ipv6AddrToString(const Ipv6Addr *ipAddr, char_t *str);
 char_t *ipv4AddrToString(Ipv4Addr ipAddr, char_t *str);

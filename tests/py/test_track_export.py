@@ -7,7 +7,8 @@ or as a single Ogg (one track), on both download routes the web UI uses:
   /content/download/<ruid>?...&tracks=...       tonie card, tag with a lib:// source (#350)
 
 The TAF is encoded by the server from generated white noise (needs ffmpeg),
-the zip is written by the server itself (zip_writer.c).
+the zip is written by the server itself (zip_writer.c). Each track is an Ogg
+file of its own that starts at 0 (ogg_track.c, #590).
 
 Run via: make test_py TESTS=track_export
 """
@@ -16,6 +17,7 @@ import http.client
 import io
 import json
 import os
+import struct
 import unittest
 import wave
 import zipfile
@@ -27,6 +29,7 @@ RATE = 4000  # low rate: the test upload helper only handles small bodies, the s
 TAF = "__trackexport.taf"
 TAG_DIR, TAG_FILE = "A64E581D", "500304E0"
 CUSTOM_MODEL = "TC_TEST_TRACK_EXPORT"
+COLLIDING_MODEL = "TC_TEST_TRACK_EXPORT_COLLIDING"
 
 
 def white_noise_wav(seconds):
@@ -37,6 +40,29 @@ def white_noise_wav(seconds):
         w.setframerate(RATE)
         w.writeframes(os.urandom(RATE * seconds))
     return buf.getvalue()
+
+
+def ogg_crc(data):
+    crc = 0
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7 if crc & 0x80000000 else crc << 1) & 0xFFFFFFFF
+    return crc
+
+
+def ogg_pages(data):
+    """The pages of an Ogg file as dicts, every byte has to belong to a page with a valid checksum."""
+    pages, pos = [], 0
+    while pos < len(data):
+        magic, _, flags, granule, _, number, crc, segments = struct.unpack_from("<4sBBqIIIB", data, pos)
+        assert magic == b"OggS", f"no page at {pos}"
+        lacing = data[pos + 27 : pos + 27 + segments]
+        end = pos + 27 + segments + sum(lacing)
+        assert crc == ogg_crc(data[pos : pos + 22] + bytes(4) + data[pos + 26 : end]), f"checksum of page {number}"
+        pages.append({"flags": flags, "granule": granule, "number": number, "body": data[pos + 27 + segments : end]})
+        pos = end
+    return pages
 
 
 def get(path):
@@ -67,12 +93,13 @@ class TrackExport(Base):
 
     def tearDown(self):
         self.tag_json.unlink(missing_ok=True)
-        body = json.dumps({"models": [CUSTOM_MODEL]})
+        body = json.dumps({"models": [CUSTOM_MODEL, COLLIDING_MODEL]})
         request("POST", "/api/toniesCustomJsonDelete", body, {"Content-Type": "application/json"})
         super().tearDown()
 
-    def name_tracks(self, titles):
-        """Give the TAF track titles, like a tonies.custom.json entry does for a real tonie."""
+    def name_tracks(self, titles, colliding_titles=None, colliding_first=True):
+        """Give the TAF track titles, like a tonies.custom.json entry does for a real tonie.
+        colliding_titles go to another tonie with the same audio id but another hash."""
         status, text = request("GET", "/api/fileIndexV2?path=/&special=library")
         self.assertEqual(status, 200, text)
         header = next(f["tafHeader"] for f in json.loads(text)["files"] if f["name"] == TAF)
@@ -84,7 +111,10 @@ class TrackExport(Base):
             "hash": [header["sha1Hash"].upper()],
             "tracks": titles,
         }
-        status, text = request("POST", "/api/toniesCustomJsonUpsert", json.dumps([entry]), {"Content-Type": "application/json"})
+        entries = [entry]
+        if colliding_titles:
+            entries.insert(0 if colliding_first else 1, dict(entry, model=COLLIDING_MODEL, hash=["0" * 40], tracks=colliding_titles))
+        status, text = request("POST", "/api/toniesCustomJsonUpsert", json.dumps(entries), {"Content-Type": "application/json"})
         self.assertEqual(status, 200, text)
 
     def assert_zip_of_tracks(self, path, count):
@@ -105,6 +135,33 @@ class TrackExport(Base):
         # one track only, not the whole TAF
         _, _, whole = get(f"/content/{TAF}?special=library&ogg=true")
         self.assertLess(len(body), len(whole))
+
+    def test_tracks_start_at_zero(self):
+        # the audio pages keep the position and number they have in the TAF unless the export counts them anew:
+        # a player then shows track 2 as long as track 1 and 2 together and starts in the middle (#590)
+        _, _, whole = get(f"/content/{TAF}?special=library&ogg=true")
+        headers, audio = ogg_pages(whole)[:2], ogg_pages(whole)[2:]
+        status, _, body = get(f"/content/{TAF}?special=library&ogg=true&tracks=1%2C2%2C3")
+        self.assertEqual(status, 200, body[:200])
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            tracks = [ogg_pages(z.read(name)) for name in z.namelist()]
+
+        start = 0  # where the track starts in the TAF
+        for number, pages in enumerate(tracks, 1):
+            with self.subTest(track=number):
+                self.assertEqual([p["body"] for p in pages[:2]], [p["body"] for p in headers])
+                expected, audio = audio[: len(pages) - 2], audio[len(pages) - 2 :]
+                self.assertEqual([p["body"] for p in pages[2:]], [p["body"] for p in expected])
+                self.assertEqual([p["granule"] for p in pages[2:]], [p["granule"] - start for p in expected])
+                self.assertEqual([p["number"] for p in pages], list(range(len(pages))))
+                self.assertEqual([p["flags"] for p in pages], [2] + [0] * (len(pages) - 2) + [4])
+                self.assertAlmostEqual(pages[-1]["granule"] / 48000, TRACK_SECONDS[number - 1], delta=0.5)
+                start = expected[-1]["granule"]
+        self.assertEqual(audio, [])
+
+        # a single track is the same file as in the zip
+        _, _, single = get(f"/content/{TAF}?special=library&ogg=true&tracks=2")
+        self.assertEqual(ogg_pages(single), tracks[1])
 
     def test_content_path(self):
         self.assert_zip_of_tracks(f"/content/{TAF}?special=library&ogg=true&tracks=2%2C3", 2)
@@ -136,6 +193,20 @@ class TrackExport(Base):
         self.assertEqual(names[1], "02 3. Satz: „Allegro”.ogg")
         # cut at a character boundary, never in the middle of a UTF-8 sequence
         self.assertEqual(names[2], "03 " + "ä" * 47 + ".ogg")
+
+    def test_track_names_of_the_tonie_with_the_same_hash(self):
+        # tonies encoded in the same second share the audio id, only the hash tells them apart;
+        # a lookup by audio id alone finds whichever comes first, so both orders are tested
+        for colliding_first in (True, False):
+            with self.subTest(colliding_first=colliding_first):
+                # an upsert updates existing entries in place, so the order only changes after a delete
+                models = json.dumps({"models": [CUSTOM_MODEL, COLLIDING_MODEL]})
+                request("POST", "/api/toniesCustomJsonDelete", models, {"Content-Type": "application/json"})
+                self.name_tracks(["Own one", "Own two", "Own three"], ["Other one", "Other two", "Other three"], colliding_first)
+                status, _, body = get(f"/content/{TAF}?special=library&ogg=true&tracks=1%2C2")
+                self.assertEqual(status, 200, body[:200])
+                with zipfile.ZipFile(io.BytesIO(body)) as z:
+                    self.assertEqual(z.namelist(), ["01 Own one.ogg", "02 Own two.ogg"])
 
     def test_content_download_tag_invalid_track(self):
         for query in ("tracks=9", "tracks=0", "tracks=abc", "tracks=,"):

@@ -1,3 +1,4 @@
+#include "error_text.h"
 #include "handler.h"
 #include "toniesJson.h"
 #include "server_helpers.h"
@@ -286,7 +287,7 @@ void cbrCloudHeaderPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, cons
     {
         if (ctx->client_ctx->settings->internal.overlayNumber == 0)
         {
-            char_t *allowOrigin = ctx->connection->serverContext->settings.allowOrigin;
+            const char_t *allowOrigin = httpExtAllowOrigin();
             if (allowOrigin != NULL && osStrlen(allowOrigin) > 0)
             {
                 httpSendHeaderLine(ctx->connection, "Access-Control-Allow-Origin", allowOrigin);
@@ -298,7 +299,8 @@ void cbrCloudHeaderPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, cons
     case V1_TIME:
     case V1_FRESHNESS_CHECK:
     case V3_FRESHNESS_CHECK:
-        if (!header || osStrcmp(header, "Content-Length") == 0) // Skip empty line at the and + contentlen
+        // the body is sent in one piece with its own length: skip the empty line at the end and the cloud's framing
+        if (!header || osStrcasecmp(header, "Content-Length") == 0 || osStrcasecmp(header, "Transfer-Encoding") == 0)
         {
             passthrough = false;
         }
@@ -331,16 +333,35 @@ void cbrCloudHeaderPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, cons
     ctx->status = PROX_STATUS_HEAD;
 }
 
-bool fillCbrBodyCache(cbr_ctx_t *ctx, HttpClientContext *httpClientContext, const char *payload, size_t length)
+/* Collects the body of a cloud response. Returns true when it is complete, which only the end of the
+   stream tells: the length of a chunked body is not known before (bodyLen is the one of the current chunk). */
+static bool fillCbrBodyCache(cbr_ctx_t *ctx, const char *payload, size_t length, error_t error)
 {
-    if (ctx->bufferPos == 0)
+    if (length > 0)
     {
-        ctx->bufferLen = httpClientContext->bodyLen; // ctx->connection->response.contentLength;
-        ctx->buffer = osAllocMem(ctx->bufferLen);
+        if (ctx->bufferPos + length > ctx->bufferLen)
+        {
+            size_t newLen = MAX(ctx->bufferPos + length, 2 * ctx->bufferLen);
+            char *newBuffer = realloc(ctx->buffer, newLen);
+            if (newBuffer == NULL)
+            {
+                TRACE_ERROR(">> no memory for a cloud response of %" PRIuSIZE " bytes\r\n", newLen);
+                return error == ERROR_END_OF_STREAM;
+            }
+            ctx->buffer = newBuffer;
+            ctx->bufferLen = newLen;
+        }
+        osMemcpy(&ctx->buffer[ctx->bufferPos], payload, length);
+        ctx->bufferPos += length;
     }
-    osMemcpy(&ctx->buffer[ctx->bufferPos], payload, length);
-    ctx->bufferPos += length;
-    return (ctx->bufferPos == ctx->bufferLen);
+    if (error != NO_ERROR && error != ERROR_END_OF_STREAM)
+    {
+        osFreeMem(ctx->buffer);
+        ctx->buffer = NULL;
+        ctx->bufferPos = 0;
+        ctx->bufferLen = 0;
+    }
+    return error == ERROR_END_OF_STREAM;
 }
 
 void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const char *payload, size_t length, error_t error)
@@ -459,24 +480,14 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
         break;
     case V3_FRESHNESS_CHECK:
     {
-        bool finished = false;
-        if (length > 0 && fillCbrBodyCache(ctx, httpClientContext, payload, length))
-        {
-            finished = true;
-        }
-        if (error == ERROR_END_OF_STREAM)
-        {
-            finished = true;
-        }
-
-        if (finished && ctx->status != PROX_STATUS_DONE)
+        if (fillCbrBodyCache(ctx, payload, length, error) && ctx->status != PROX_STATUS_DONE)
         {
             ctx->status = PROX_STATUS_DONE;
             TonieFreshnessCheckResponse *freshResp = (TonieFreshnessCheckResponse *)ctx->customData;
 
             if (ctx->buffer)
             {
-                cJSON *respJson = cJSON_ParseWithLengthOpts((const char *)ctx->buffer, ctx->bufferLen, 0, 0);
+                cJSON *respJson = cJSON_ParseWithLengthOpts((const char *)ctx->buffer, ctx->bufferPos, 0, 0);
                 if (respJson)
                 {
                     cJSON *itemsArray = cJSON_GetObjectItem(respJson, "items");
@@ -577,12 +588,17 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
         break;
     }
     case V1_FRESHNESS_CHECK:
-        if (length > 0 && fillCbrBodyCache(ctx, httpClientContext, payload, length))
+        if (fillCbrBodyCache(ctx, payload, length, error))
         {
             TonieFreshnessCheckResponse *freshResp = (TonieFreshnessCheckResponse *)ctx->customData;
-            TonieFreshnessCheckResponse *freshRespCloud = tonie_freshness_check_response__unpack(NULL, ctx->bufferLen, (const uint8_t *)ctx->buffer);
+            TonieFreshnessCheckResponse *freshRespCloud = tonie_freshness_check_response__unpack(NULL, ctx->bufferPos, (const uint8_t *)ctx->buffer);
+            if (freshRespCloud == NULL)
+            {
+                /* e.g. an error page: answer with what is known locally, as without the cloud */
+                TRACE_WARNING("Cloud sent no valid freshnessCheck response, status=%u\r\n", httpClientContext->statusCode);
+            }
 
-            if (ctx->client_ctx->settings->toniebox.overrideCloud)
+            if (freshRespCloud == NULL || ctx->client_ctx->settings->toniebox.overrideCloud)
             {
                 setTonieboxSettings(freshResp, ctx->client_ctx->settings);
             }
@@ -596,58 +612,57 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
                 freshResp->field2 = freshRespCloud->field2;
                 freshResp->field6 = freshRespCloud->field6;
             }
-            TRACE_INFO("FreshnessCheck data from cloud / to box\r\n");
-            TRACE_INFO(" max_vol_spk: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_spk, freshResp->max_vol_spk);
-            TRACE_INFO(" max_vol_hdp: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_hdp, freshResp->max_vol_hdp);
-            TRACE_INFO(" slap_en: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_en, freshResp->slap_en);
-            TRACE_INFO(" slap_dir: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_dir, freshResp->slap_dir);
-            TRACE_INFO(" led: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->led, freshResp->led);
-            TRACE_INFO(" field2: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field2, freshResp->field2);
-            TRACE_INFO(" field6: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field6, freshResp->field6);
+            if (freshRespCloud != NULL)
+            {
+                TRACE_INFO("FreshnessCheck data from cloud / to box\r\n");
+                TRACE_INFO(" max_vol_spk: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_spk, freshResp->max_vol_spk);
+                TRACE_INFO(" max_vol_hdp: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->max_vol_hdp, freshResp->max_vol_hdp);
+                TRACE_INFO(" slap_en: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_en, freshResp->slap_en);
+                TRACE_INFO(" slap_dir: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->slap_dir, freshResp->slap_dir);
+                TRACE_INFO(" led: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->led, freshResp->led);
+                TRACE_INFO(" field2: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field2, freshResp->field2);
+                TRACE_INFO(" field6: %" PRIu32 " / %" PRIu32 "\r\n", freshRespCloud->field6, freshResp->field6);
 
-            if (freshRespCloud->field2 != 7)
-            {
-                TRACE_WARNING("Field 2 has not the expected value 7. Value=%" PRIu32 "\r\n", freshRespCloud->field2);
-            }
-            if (freshRespCloud->field6 != 1)
-            {
-                TRACE_WARNING("Field 6 has not the expected value 1. Value=%" PRIu32 "\r\n", freshRespCloud->field6);
-            }
-            TRACE_INFO("Cloud marked tonies: %" PRIuSIZE "\r\n", freshRespCloud->n_tonie_marked);
-            for (size_t i = 0; i < freshRespCloud->n_tonie_marked; i++)
-            {
-                bool found = false;
-                for (size_t j = 0; j < freshResp->n_tonie_marked; j++)
+                if (freshRespCloud->field2 != 7)
                 {
-                    if (freshRespCloud->tonie_marked[i] == freshResp->tonie_marked[j])
+                    TRACE_WARNING("Field 2 has not the expected value 7. Value=%" PRIu32 "\r\n", freshRespCloud->field2);
+                }
+                if (freshRespCloud->field6 != 1)
+                {
+                    TRACE_WARNING("Field 6 has not the expected value 1. Value=%" PRIu32 "\r\n", freshRespCloud->field6);
+                }
+                TRACE_INFO("Cloud marked tonies: %" PRIuSIZE "\r\n", freshRespCloud->n_tonie_marked);
+                for (size_t i = 0; i < freshRespCloud->n_tonie_marked; i++)
+                {
+                    bool found = false;
+                    for (size_t j = 0; j < freshResp->n_tonie_marked; j++)
                     {
-                        found = true;
-                        break;
+                        if (freshRespCloud->tonie_marked[i] == freshResp->tonie_marked[j])
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found)
+                    {
+                        // handleCloudFreshnessCheck allocated space for all in freshResp.tonie_marked
+                        if (ctx->customDataLen > freshResp->n_tonie_marked)
+                        {
+                            freshResp->tonie_marked[freshResp->n_tonie_marked++] = freshRespCloud->tonie_marked[i];
+                            TRACE_INFO("Marked UID %016" PRIX64 " as updated from cloud\r\n", freshRespCloud->tonie_marked[i]);
+                        }
+                        else
+                        {
+                            TRACE_WARNING("Could not add UID %016" PRIX64 " to freshnessCheck response, as not enough slots allocated!\r\n", freshRespCloud->tonie_marked[i]);
+                        }
                     }
                 }
-                if (!found)
-                {
-                    // handleCloudFreshnessCheck allocated space for all in freshResp.tonie_marked
-                    if (ctx->customDataLen > freshResp->n_tonie_marked)
-                    {
-                        freshResp->tonie_marked[freshResp->n_tonie_marked++] = freshRespCloud->tonie_marked[i];
-                        TRACE_INFO("Marked UID %016" PRIX64 " as updated from cloud\r\n", freshRespCloud->tonie_marked[i]);
-                    }
-                    else
-                    {
-                        TRACE_WARNING("Could not add UID %016" PRIX64 " to freshnessCheck response, as not enough slots allocated!\r\n", freshRespCloud->tonie_marked[i]);
-                    }
-                }
+                tonie_freshness_check_response__free_unpacked(freshRespCloud, NULL);
             }
-            tonie_freshness_check_response__free_unpacked(freshRespCloud, NULL);
 
-            size_t packSize = tonie_freshness_check_response__get_packed_size(freshResp);
-            if (ctx->bufferLen < packSize)
-            {
-                osFreeMem(ctx->buffer);
-                ctx->bufferLen = packSize;
-                ctx->buffer = osAllocMem(ctx->bufferLen);
-            }
+            osFreeMem(ctx->buffer);
+            ctx->bufferLen = tonie_freshness_check_response__get_packed_size(freshResp);
+            ctx->buffer = osAllocMem(ctx->bufferLen);
             tonie_freshness_check_response__pack(freshResp, (uint8_t *)ctx->buffer);
 
             TRACE_INFO("Setting freshnessCache with %" PRIuSIZE " entries\r\n", freshResp->n_tonie_marked);
@@ -661,15 +676,7 @@ void cbrCloudBodyPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, const 
 
             httpSend(ctx->connection, ctx->buffer, ctx->bufferLen, HTTP_FLAG_DELAY);
             osFreeMem(ctx->buffer);
-        }
-        else
-        {
-            send_err = httpSend(ctx->connection, payload, length, HTTP_FLAG_DELAY);
-            if (send_err)
-            {
-                TRACE_ERROR(">> httpSend failed at total=%" PRIuSIZE ", chunk=%" PRIuSIZE ": %s\r\n", total_sent, length, error2text(send_err));
-            }
-            total_sent += length;
+            ctx->buffer = NULL;
         }
         break;
     default:
@@ -740,7 +747,7 @@ bool_t isValidTaf(const char *contentPath, bool checkHashAndSize)
         fsReadFile(file, headerBuffer, 4, &read_length);
         if (read_length == 4)
         {
-            uint32_t protobufSize = (uint32_t)((headerBuffer[0] << 24) | (headerBuffer[1] << 16) | (headerBuffer[2] << 8) | headerBuffer[3]);
+            uint32_t protobufSize = ((uint32_t)headerBuffer[0] << 24) | ((uint32_t)headerBuffer[1] << 16) | ((uint32_t)headerBuffer[2] << 8) | headerBuffer[3];
             if (protobufSize <= TAF_HEADER_SIZE)
             {
                 fsReadFile(file, headerBuffer, protobufSize, &read_length);
@@ -884,11 +891,12 @@ void readTrackPositions(tonie_info_t *tonieInfo, FsFile *file)
             osFreeMem(trackPos->pos);
             trackPos->pos = NULL;
 
-            if (get_settings()->core.track_pos_taf_validation)
+            if (get_settings()->core.track_pos_taf_validation && !tonieInfo->corrupt)
             {
                 if (!isValidTaf(tonieInfo->contentPath, true))
                 {
                     TRACE_ERROR("SHA1 not valid or length different for TAF %s. File may be corrupted!\r\n", tonieInfo->contentPath);
+                    tonieInfo->corrupt = true;
                 }
             }
         }
@@ -915,12 +923,93 @@ tonie_info_t *getTonieInfo(const char *contentPath, bool lock, settings_t *setti
 {
     return getTonieInfoV2(contentPath, lock, false, settings);
 }
+
+TonieboxAudioFileHeader *readTafHeader(FsFile *file, const char *path)
+{
+    TonieboxAudioFileHeader *tafHeader = NULL;
+    uint8_t headerBuffer[TAF_HEADER_SIZE];
+    size_t read_length;
+    fsReadFile(file, headerBuffer, 4, &read_length);
+    if (read_length == 4)
+    {
+        uint32_t protobufSize = ((uint32_t)headerBuffer[0] << 24) | ((uint32_t)headerBuffer[1] << 16) | ((uint32_t)headerBuffer[2] << 8) | headerBuffer[3];
+        if (protobufSize <= TAF_HEADER_SIZE)
+        {
+            fsReadFile(file, headerBuffer, protobufSize, &read_length);
+            if (read_length == protobufSize)
+            {
+                tafHeader = toniebox_audio_file_header__unpack(NULL, protobufSize, (const uint8_t *)headerBuffer);
+            }
+            else
+            {
+                TRACE_WARNING("Invalid TAF-header on %s, read_length=%" PRIuSIZE " != protobufSize=%" PRIu32 "\r\n", path, read_length, protobufSize);
+            }
+        }
+        else
+        {
+            TRACE_VERBOSE("Invalid TAF-header on %s, protobufSize=%" PRIu32 " >= TAF_HEADER_SIZE=%u\r\n", path, protobufSize, TAF_HEADER_SIZE);
+        }
+    }
+    else if (read_length == 0)
+    {
+        // TODO don't send invalid TAF files via API
+        TRACE_VERBOSE("Invalid TAF-header, file %s is empty!", path);
+    }
+    else
+    {
+        TRACE_WARNING("Invalid TAF-header on %s, Could not read 4 bytes, read_length=%" PRIuSIZE "\r\n", path, read_length);
+    }
+    return tafHeader;
+}
+
+static void readTonieInfoTaf(tonie_info_t *tonieInfo, bool force_taf_validation, settings_t *settings)
+{
+    tonieInfo->exists = fsFileExists(tonieInfo->contentPath);
+
+    FsFile *file = fsOpenFile(tonieInfo->contentPath, FS_FILE_MODE_READ);
+    if (file)
+    {
+        tonieInfo->tafHeader = readTafHeader(file, tonieInfo->contentPath);
+        if (tonieInfo->tafHeader)
+        {
+            if (tonieInfo->tafHeader->sha1_hash.len == 20)
+            {
+                bool_t fullValidation = settings->core.full_taf_validation || force_taf_validation;
+                tonieInfo->valid = isValidTaf(tonieInfo->contentPath, fullValidation);
+                tonieInfo->corrupt = fullValidation && !tonieInfo->valid;
+                readTrackPositions(tonieInfo, file);
+                if (tonieInfo->tafHeader->num_bytes == get_settings()->encode.stream_max_size)
+                {
+                    tonieInfo->json._source_type = CT_SOURCE_TAF_INCOMPLETE;
+                    /* still being written, the hash cannot match yet */
+                    tonieInfo->corrupt = false;
+                }
+                else if ((tonieInfo->json.tonie_model == NULL || tonieInfo->json.tonie_model[0] == '\0') && (tonieInfo->json._source_type == CT_SOURCE_NONE || tonieInfo->json._source_type == CT_SOURCE_TAF)) // TAF beside the content json
+                {
+                    content_json_update_model(&tonieInfo->json, tonieInfo->tafHeader->audio_id, tonieInfo->tafHeader->sha1_hash.data);
+                }
+                toniesJson_item_t *toniesJson = tonies_byAudioIdHash(tonieInfo->tafHeader->audio_id, tonieInfo->tafHeader->sha1_hash.data);
+                if (toniesJson != NULL)
+                {
+                    tonieInfo->json._source_model = strdup(toniesJson->model);
+                }
+            }
+            else
+            {
+                TRACE_WARNING("Invalid TAF-header on %s, sha1_hash.len=%" PRIuSIZE " != 20\r\n", tonieInfo->contentPath, tonieInfo->tafHeader->sha1_hash.len);
+            }
+        }
+        fsCloseFile(file);
+    }
+}
+
 tonie_info_t *getTonieInfoV2(const char *contentPath, bool lock, bool force_taf_validation, settings_t *settings)
 {
     tonie_info_t *tonieInfo;
     tonieInfo = osAllocMem(sizeof(tonie_info_t));
 
     tonieInfo->valid = false;
+    tonieInfo->corrupt = false;
     tonieInfo->updated = false;
     tonieInfo->tafHeader = NULL;
     tonieInfo->contentPath = strdup(contentPath);
@@ -955,72 +1044,43 @@ tonie_info_t *getTonieInfoV2(const char *contentPath, bool lock, bool force_taf_
             osFreeMem(tonieInfo->contentPath);
             tonieInfo->contentPath = custom_asprintf("%s.tmp", tonieInfo->json._source_resolved);
         }
-        tonieInfo->exists = fsFileExists(tonieInfo->contentPath);
-
-        FsFile *file = fsOpenFile(tonieInfo->contentPath, FS_FILE_MODE_READ);
-        if (file)
+        else if (tonieInfo->json._source_type == CT_SOURCE_TAP_RANDOM)
         {
-            uint8_t headerBuffer[TAF_HEADER_SIZE];
-            size_t read_length;
-            fsReadFile(file, headerBuffer, 4, &read_length);
-            if (read_length == 4)
-            {
-                uint32_t protobufSize = (uint32_t)((headerBuffer[0] << 24) | (headerBuffer[1] << 16) | (headerBuffer[2] << 8) | headerBuffer[3]);
-                if (protobufSize <= TAF_HEADER_SIZE)
-                {
-                    fsReadFile(file, headerBuffer, protobufSize, &read_length);
-                    if (read_length == protobufSize)
-                    {
-                        tonieInfo->tafHeader = toniebox_audio_file_header__unpack(NULL, protobufSize, (const uint8_t *)headerBuffer);
-                        if (tonieInfo->tafHeader)
-                        {
-                            if (tonieInfo->tafHeader->sha1_hash.len == 20)
-                            {
-                                tonieInfo->valid = isValidTaf(tonieInfo->contentPath, settings->core.full_taf_validation || force_taf_validation);
-                                readTrackPositions(tonieInfo, file);
-                                if (tonieInfo->tafHeader->num_bytes == get_settings()->encode.stream_max_size)
-                                {
-                                    tonieInfo->json._source_type = CT_SOURCE_TAF_INCOMPLETE;
-                                }
-                                else if ((tonieInfo->json.tonie_model == NULL || tonieInfo->json.tonie_model[0] == '\0') && (tonieInfo->json._source_type == CT_SOURCE_NONE || tonieInfo->json._source_type == CT_SOURCE_TAF)) // TAF beside the content json
-                                {
-                                    content_json_update_model(&tonieInfo->json, tonieInfo->tafHeader->audio_id, tonieInfo->tafHeader->sha1_hash.data);
-                                }
-                                toniesJson_item_t *toniesJson = tonies_byAudioIdHash(tonieInfo->tafHeader->audio_id, tonieInfo->tafHeader->sha1_hash.data);
-                                if (toniesJson != NULL)
-                                {
-                                    tonieInfo->json._source_model = strdup(toniesJson->model);
-                                }
-                            }
-                            else
-                            {
-                                TRACE_WARNING("Invalid TAF-header on %s, sha1_hash.len=%" PRIuSIZE " != 20\r\n", tonieInfo->contentPath, tonieInfo->tafHeader->sha1_hash.len);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        TRACE_WARNING("Invalid TAF-header on %s, read_length=%" PRIuSIZE " != protobufSize=%" PRIu32 "\r\n", tonieInfo->contentPath, read_length, protobufSize);
-                    }
-                }
-                else
-                {
-                    TRACE_VERBOSE("Invalid TAF-header on %s, protobufSize=%" PRIu32 " >= TAF_HEADER_SIZE=%u\r\n", tonieInfo->contentPath, protobufSize, TAF_HEADER_SIZE);
-                }
-            }
-            else if (read_length == 0)
-            {
-                // TODO don't send invalid TAF files via API
-                TRACE_VERBOSE("Invalid TAF-header, file %s is empty!", tonieInfo->contentPath);
-            }
-            else
-            {
-                TRACE_WARNING("Invalid TAF-header on %s, Could not read 4 bytes, read_length=%" PRIuSIZE "\r\n", tonieInfo->contentPath, read_length);
-            }
-            fsCloseFile(file);
+            /* The pool itself, which is no TAF; one is picked only for a content request (pickRandomTonieContent). */
+            osFreeMem(tonieInfo->contentPath);
+            tonieInfo->contentPath = strdup(tonieInfo->json._source_resolved);
+            tonieInfo->exists = fsFileExists(tonieInfo->contentPath);
+            return tonieInfo;
         }
+        readTonieInfoTaf(tonieInfo, force_taf_validation, settings);
     }
     return tonieInfo;
+}
+
+bool_t pickRandomTonieContent(tonie_info_t *tonieInfo, uint32_t audio_id, const uint8_t *sha1_prefix, settings_t *settings)
+{
+    char *picked = NULL;
+    if (tap_random_pick(&tonieInfo->json._tap, audio_id, sha1_prefix, settings, &picked) != NO_ERROR)
+    {
+        TRACE_WARNING("Random TAP %s has no TAF to pick\r\n", tonieInfo->json._source_resolved);
+        return false;
+    }
+    TRACE_INFO("Random TAP %s picked %s\r\n", tonieInfo->json._source_resolved, picked);
+    /* A second pick, after a resume whose TAF changed meanwhile, replaces what the first one read. */
+    if (tonieInfo->tafHeader)
+    {
+        toniebox_audio_file_header__free_unpacked(tonieInfo->tafHeader, NULL);
+        tonieInfo->tafHeader = NULL;
+    }
+    osFreeMem(tonieInfo->json._source_model);
+    tonieInfo->json._source_model = NULL;
+    osFreeMem(tonieInfo->additional.track_positions.pos);
+    osMemset(&tonieInfo->additional.track_positions, 0, sizeof(tonieInfo->additional.track_positions));
+    osFreeMem(tonieInfo->contentPath);
+    tonieInfo->contentPath = picked;
+    tonieInfo->valid = false;
+    readTonieInfoTaf(tonieInfo, false, settings);
+    return tonieInfo->valid;
 }
 
 void saveTonieInfo(tonie_info_t *tonieInfo, bool unlock)
@@ -1164,7 +1224,7 @@ void setLastRuid(char ruid[17], settings_t *settings)
     freeTonieInfo(tonieInfo);
 }
 
-char *getLibraryCachePath(settings_t *settings, uint32_t audioId, bool_t shortPath)
+char *getLibraryCachePathNoCreate(settings_t *settings, uint32_t audioId, bool_t shortPath)
 {
     char *libraryPathPrefix;
     if (shortPath)
@@ -1175,9 +1235,18 @@ char *getLibraryCachePath(settings_t *settings, uint32_t audioId, bool_t shortPa
     {
         libraryPathPrefix = settings->internal.librarydirfull;
     }
-    char *libraryByPath = custom_asprintf("%s/by", libraryPathPrefix);
-    char *libraryBasePath = custom_asprintf("%s/audioID", libraryByPath);
-    char *libraryPath = custom_asprintf("%s/%" PRIu32 ".taf", libraryBasePath, audioId);
+    return custom_asprintf("%s/by/audioID/%" PRIu32 ".taf", libraryPathPrefix, audioId);
+}
+
+char *getLibraryCachePath(settings_t *settings, uint32_t audioId, bool_t shortPath)
+{
+    char *libraryPath = getLibraryCachePathNoCreate(settings, audioId, shortPath);
+
+    /* create the directories of that path, <prefix>/by and <prefix>/by/audioID */
+    char *libraryBasePath = custom_asprintf("%s", libraryPath);
+    *strrchr(libraryBasePath, '/') = '\0';
+    char *libraryByPath = custom_asprintf("%s", libraryBasePath);
+    *strrchr(libraryByPath, '/') = '\0';
 
     fsCreateDir(libraryByPath);
     fsCreateDir(libraryBasePath);
@@ -1186,6 +1255,14 @@ char *getLibraryCachePath(settings_t *settings, uint32_t audioId, bool_t shortPa
     osFreeMem(libraryBasePath);
 
     return libraryPath;
+}
+
+/* libraryPath (ending in ".taf") with the first 8 hex digits of the TAF's SHA1 added before the extension. */
+static char *libraryPathWithHash(const char *libraryPath, const TonieboxAudioFileHeader *tafHeader)
+{
+    const uint8_t *sha1 = tafHeader->sha1_hash.data;
+    size_t baseLen = osStrlen(libraryPath) - osStrlen(".taf");
+    return custom_asprintf("%.*s-%02x%02x%02x%02x.taf", (int)baseLen, libraryPath, sha1[0], sha1[1], sha1[2], sha1[3]);
 }
 
 error_t moveTAF2Lib(tonie_info_t *tonieInfo, settings_t *settings, bool_t rootDir)
@@ -1226,9 +1303,34 @@ error_t moveTAF2Lib(tonie_info_t *tonieInfo, settings_t *settings, bool_t rootDi
         if (libraryPath)
         {
             tonie_info_t *tonieInfoLib = getTonieInfo(libraryPath, false, settings);
+            /* Decided by the header, not by valid: with core.full_taf_validation a corrupted file of
+               other audio is not valid either, and it must not be replaced by this one. */
+            if (tonieInfoLib->tafHeader && tonieInfoLib->tafHeader->sha1_hash.len == 20 &&
+                osMemcmp(tonieInfoLib->tafHeader->sha1_hash.data, tonieInfo->tafHeader->sha1_hash.data, tonieInfoLib->tafHeader->sha1_hash.len))
+            {
+                /* The audio id is the time the audio was encoded, so different TAFs can share it.
+                   When that name holds other audio, this TAF goes next to it under a name that
+                   adds the start of its hash. */
+                char *suffixedPath = libraryPathWithHash(libraryPath, tonieInfo->tafHeader);
+                char *suffixedShortPath = libraryPathWithHash(libraryShortPath, tonieInfo->tafHeader);
+                osFreeMem(libraryPath);
+                osFreeMem(libraryShortPath);
+                libraryPath = suffixedPath;
+                libraryShortPath = suffixedShortPath;
+            }
+            /* full validation of the file that will be used, a corrupted library file has the
+               same header hash as a fresh download */
+            freeTonieInfo(tonieInfoLib);
+            tonieInfoLib = getTonieInfoV2(libraryPath, false, true, settings);
             bool moveToLibrary = true;
             bool skipMove = false;
-            if (tonieInfoLib->valid)
+            bool overwrite = false;
+            if (tonieInfoLib->exists && !tonieInfoLib->valid)
+            {
+                TRACE_WARNING(">> Library file %s for Audio ID %" PRIu32 " is corrupted, replacing it\r\n", libraryPath, audioId);
+                overwrite = true;
+            }
+            else if (tonieInfoLib->valid)
             {
                 if (!osMemcmp(tonieInfoLib->tafHeader->sha1_hash.data, tonieInfo->tafHeader->sha1_hash.data, tonieInfoLib->tafHeader->sha1_hash.len))
                 {
@@ -1247,7 +1349,7 @@ error_t moveTAF2Lib(tonie_info_t *tonieInfo, settings_t *settings, bool_t rootDi
             {
                 if (!skipMove)
                 {
-                    error = fsMoveFile(tonieInfo->contentPath, libraryPath, false);
+                    error = fsMoveFile(tonieInfo->contentPath, libraryPath, overwrite);
                 }
                 if (error == NO_ERROR)
                 {
@@ -1312,7 +1414,7 @@ void cbrGenericHeaderPassthrough(void *src_ctx, HttpClientContext *cloud_ctx, co
     {
         if (ctx->client_ctx->settings->internal.overlayNumber == 0)
         {
-            char_t *allowOrigin = ctx->connection->serverContext->settings.allowOrigin;
+            const char_t *allowOrigin = httpExtAllowOrigin();
             if (allowOrigin != NULL && osStrlen(allowOrigin) > 0)
             {
                 httpSendHeaderLine(ctx->connection, "Access-Control-Allow-Origin", allowOrigin);

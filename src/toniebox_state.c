@@ -21,8 +21,23 @@ toniebox_state_t *get_toniebox_state_id(uint8_t id)
     return &Box_State_Overlay[id];
 }
 
+void tbs_box_removed(uint8_t overlay_id)
+{
+    if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS)
+    {
+        return;
+    }
+    /* only the tags: a running stream keeps a pointer to its box state */
+    for (size_t i = overlay_id; i + 1 < MAX_OVERLAYS; i++)
+    {
+        Box_State_Overlay[i].tag = Box_State_Overlay[i + 1].tag;
+    }
+    osMemset(&Box_State_Overlay[MAX_OVERLAYS - 1].tag, 0, sizeof(toniebox_state_tag_t));
+}
+
 void tbs_tag_placed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 {
+    client_ctx->state->tag.placed = true;
     client_ctx->state->tag.uid = uid;
     client_ctx->state->tag.valid = valid;
     if (valid)
@@ -41,6 +56,7 @@ void tbs_tag_placed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 
 void tbs_tag_removed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 {
+    client_ctx->state->tag.placed = false;
     client_ctx->state->tag.uid = uid;
     client_ctx->state->tag.valid = valid;
     if (valid)
@@ -82,6 +98,7 @@ void tbs_playback(client_ctx_t *client_ctx, toniebox_state_playback_t playback)
         {
             client_ctx->state->box.stream_ctx.active = false;
         }
+        client_ctx->state->tag.placed = false;
         client_ctx->state->tag.audio_id = 0;
         client_ctx->state->tag.valid = false;
         client_ctx->state->tag.uid = 0;
@@ -91,6 +108,7 @@ void tbs_playback(client_ctx_t *client_ctx, toniebox_state_playback_t playback)
         mqtt_sendBoxEvent("TagValid", "", client_ctx);
         mqtt_sendBoxEvent("ContentAudioId", "", client_ctx);
         mqtt_sendBoxEvent("ContentTitle", "", client_ctx);
+        mqtt_sendBoxEvent("ContentDuration", "0", client_ctx);
         char *url = custom_asprintf("%s/img_empty.png", settings_get_string("core.host_url"));
         mqtt_sendBoxEvent("ContentPicture", url, client_ctx);
         osFreeMem(url);
@@ -105,19 +123,20 @@ void tbs_playback_file(client_ctx_t *client_ctx, char *filepath)
 {
     // filepath: content/00000000/00000012
     // Get the first part ("content")
-    char *content = strtok(filepath, "/");
+    char *save = NULL;
+    char *content = strtok_r(filepath, "/", &save);
     if (content == NULL)
     {
         return;
     }
     // Get the second part ("00000000")
-    char *dir = strtok(NULL, "/");
+    char *dir = strtok_r(NULL, "/", &save);
     if (dir == NULL || strlen(dir) != 8)
     {
         return;
     }
     // Get the third part ("00000012")
-    char *file = strtok(NULL, "/");
+    char *file = strtok_r(NULL, "/", &save);
     if (file == NULL || strlen(file) != 8)
     {
         return;
@@ -156,6 +175,19 @@ bool tbs_cmd_stop(uint8_t overlay_id)
     return false;
 }
 
+/* A box setting changed by a command is written to the config right away. Nothing else saves it:
+   the web interface writes the config itself after a change, a command from Home Assistant has no
+   such step, and the value was gone with the next restart. Only the settings of the boxes are
+   written: a command for a box must not save what was changed on the server and is not saved yet. */
+static void tbs_cmd_setting_changed(const char *event)
+{
+    if (settings_save_overlays() != NO_ERROR)
+    {
+        TRACE_WARNING("The changed box setting could not be saved, it is lost with the next restart\r\n");
+    }
+    sse_sendEvent("cmd", event, true);
+}
+
 bool tbs_cmd_set_vol_limit_spk(uint8_t overlay_id, uint32_t level)
 {
     if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS || level > 3)
@@ -169,7 +201,7 @@ bool tbs_cmd_set_vol_limit_spk(uint8_t overlay_id, uint32_t level)
     }
     TRACE_INFO("Setting speaker volume limit to %" PRIu32 " on overlay %" PRIu8 "\r\n", level, overlay_id);
     settings_set_unsigned_id("toniebox.max_vol_spk", level, overlay_id);
-    sse_sendEvent("cmd", "vol_limit_spk", true);
+    tbs_cmd_setting_changed("vol_limit_spk");
     return true;
 }
 
@@ -186,7 +218,7 @@ bool tbs_cmd_set_vol_limit_hdp(uint8_t overlay_id, uint32_t level)
     }
     TRACE_INFO("Setting headphone volume limit to %" PRIu32 " on overlay %" PRIu8 "\r\n", level, overlay_id);
     settings_set_unsigned_id("toniebox.max_vol_hdp", level, overlay_id);
-    sse_sendEvent("cmd", "vol_limit_hdp", true);
+    tbs_cmd_setting_changed("vol_limit_hdp");
     return true;
 }
 
@@ -203,7 +235,7 @@ bool tbs_cmd_set_led(uint8_t overlay_id, uint32_t mode)
     }
     TRACE_INFO("Setting LED mode to %" PRIu32 " on overlay %" PRIu8 "\r\n", mode, overlay_id);
     settings_set_unsigned_id("toniebox.led", mode, overlay_id);
-    sse_sendEvent("cmd", "led", true);
+    tbs_cmd_setting_changed("led");
     return true;
 }
 
@@ -220,7 +252,7 @@ bool tbs_cmd_set_slap_enabled(uint8_t overlay_id, bool enabled)
     }
     TRACE_INFO("Setting slap enabled to %s on overlay %" PRIu8 "\r\n", enabled ? "true" : "false", overlay_id);
     settings_set_bool_id("toniebox.slap_enabled", enabled, overlay_id);
-    sse_sendEvent("cmd", "slap_enabled", true);
+    tbs_cmd_setting_changed("slap_enabled");
     return true;
 }
 
@@ -237,6 +269,6 @@ bool tbs_cmd_set_slap_dir(uint8_t overlay_id, bool back_left)
     }
     TRACE_INFO("Setting slap direction to %s on overlay %" PRIu8 "\r\n", back_left ? "back-left" : "forw-left", overlay_id);
     settings_set_bool_id("toniebox.slap_back_left", back_left, overlay_id);
-    sse_sendEvent("cmd", "slap_dir", true);
+    tbs_cmd_setting_changed("slap_dir");
     return true;
 }

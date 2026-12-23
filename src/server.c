@@ -1,5 +1,6 @@
 
 
+#include "error_text.h"
 #include <errno.h>     // for error_t
 #include <stdint.h>    // for uint8_t
 #include <stdio.h>     // for printf
@@ -14,6 +15,7 @@
 #include "debug.h"                // for TRACE_DEBUG, TRACE_ERROR, TRACE_INFO
 #include "error.h"                // for NO_ERROR, error2text, ERROR_FAILURE
 #include "fs_port_posix.h"        // for fsDirExists
+#include "fs_ext.h"
 #include "handler_api.h"          // for handleApiAssignUnknown, handleApiA...
 #include "handler_cloud.h"        // for handleCloudClaim, handleCloudConte...
 #include "handler_reverse.h"      // for handleReverse
@@ -131,6 +133,9 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/auth/enabled", SERTY_WEB, &handleApiAuthEnabled},
     /* plugins API */
     {REQ_GET, "/api/plugins/get", SERTY_WEB, &handleApiPluginsGet},
+    /* JSON documents of the web UI and the plugins */
+    {REQ_GET, "/api/jsonStore/", SERTY_WEB, &handleApiJsonStoreGet},
+    {REQ_POST, "/api/jsonStore/", SERTY_WEB, &handleApiJsonStoreSet},
     /* custom API */
     {REQ_POST, "/api/fileDelete", SERTY_WEB, &handleApiFileDelete},
     {REQ_POST, "/api/fileMove", SERTY_WEB, &handleApiFileMove},
@@ -150,6 +155,7 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/fileSetListened", SERTY_WEB, &handleApiFileSetListened},
     {REQ_GET, "/api/fileIndex", SERTY_WEB, &handleApiFileIndex},
     {REQ_GET, "/api/stats", SERTY_WEB, &handleApiStats},
+    {REQ_GET, "/api/toniePicture", SERTY_WEB, &handleApiToniePicture},
     {REQ_GET, "/api/toniesJsonSearch", SERTY_WEB, &handleApiToniesJsonSearch},
     {REQ_GET, "/api/toniesJsonUpdate", SERTY_WEB, &handleApiToniesJsonUpdate},
     {REQ_GET, "/api/toniesJsonReload", SERTY_WEB, &handleApiToniesJsonReload},
@@ -276,7 +282,7 @@ error_t handleCacheDownload(HttpConnection *connection, const char_t *uri, const
         return httpSendRedirectResponse(connection, 301, entry->original_url);
     }
 
-    error_t err = httpSendResponseUnsafe(connection, uri, entry->file_path);
+    error_t err = httpExtSendResponseUnsafe(connection, uri, entry->file_path);
     return err;
 }
 
@@ -287,7 +293,7 @@ static error_t handleCorsOptions(
     client_ctx_t *client_ctx)
 {
     char line[256];
-    const char_t *allowOrigin = connection->serverContext->settings.allowOrigin;
+    const char_t *allowOrigin = httpExtAllowOrigin();
 
     osSnprintf(line, sizeof(line), "HTTP/%d.%d 204 No Content\r\n", MSB(connection->request.version), LSB(connection->request.version));
 
@@ -523,6 +529,15 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
                     TRACE_INFO("Box generation set %d to %d\r\n", client_ctx->settings->toniebox.boxGeneration, boxGen);
                     settings_set_unsigned_id("toniebox.boxGeneration", boxGen, client_ctx->settings->internal.overlayNumber);
                 }
+
+                settings_box_type boxIC = firmware_info->boxIC;
+                if (boxIC != BOX_UNKNOWN && client_ctx->settings->boxVersion != boxIC && client_ctx->settings->internal.overlayNumber > 0)
+                {
+                    // persist the hardware in the overlay, so it is known before the box connects again
+                    TRACE_INFO("Box version set %d to %d\r\n", client_ctx->settings->boxVersion, boxIC);
+                    settings_set_unsigned_id("boxVersion", boxIC, client_ctx->settings->internal.overlayNumber);
+                    settings_save();
+                }
             }
         }
     }
@@ -540,17 +555,24 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
     {
         bool handled = false;
 
-        checkSecMitHandlers(connection, uri, connection->request.queryString, client_ctx);
-        if (isSecMitIncident(connection) && get_settings()->security_mit.lockAccess)
+        bool protectedBoxApi = httpExtIsHttps(connection) && connection->private.api_access_only && client_ctx->settings->core.boxCertAuth;
+        if (protectedBoxApi && !connection->private.authenticated)
         {
-            error = handleSecMitLock(connection, uri, connection->request.queryString, client_ctx);
+            // A public box-API probe must not be able to lock out enrolled boxes.
+            error = httpServerUriUnauthorizedCallback(connection, uri);
             break;
         }
 
-        if (connection->settings->isHttps && client_ctx->settings->core.boxCertAuth && connection->private.api_access_only && !connection->private.authenticated)
+        // Automated exposure detection protects the web interface, not the separate
+        // certificate-authenticated box API. Keep the explicit manual hard lock.
+        if (!protectedBoxApi || get_settings()->security_mit.hardLock)
         {
-            error = httpServerUriUnauthorizedCallback(connection, uri);
-            break;
+            checkSecMitHandlers(connection, uri, connection->request.queryString, client_ctx);
+            if (isSecMitIncident(connection) && get_settings()->security_mit.lockAccess)
+            {
+                error = handleSecMitLock(connection, uri, connection->request.queryString, client_ctx);
+                break;
+            }
         }
 
         if (!connection->private.api_access_only && !osStrcasecmp(connection->request.method, "OPTIONS"))
@@ -606,9 +628,33 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
                 uri = "/web/index.html";
             }
 
+            if (!strcmp(uri, "/web/index.html"))
+            {
+                char *tc_file = custom_asprintf("%s/web_version.json", client_ctx->settings->internal.basedirfull);
+                if (fsFileExists(tc_file))
+                {
+                    char *web_file = custom_asprintf("%s/web/web_version.json", client_ctx->settings->internal.wwwdirfull);
+                    bool mismatch = !fsFileExists(web_file) || (fsCompareFiles(tc_file, web_file, NULL) != NO_ERROR);
+                    if (mismatch && (fsFileContains(web_file, "DEVELOPMENT MODE") || fsFileContains(tc_file, "DEVELOPMENT MODE")))
+                    {
+                        mismatch = false;
+                    }
+                    osFreeMem(web_file);
+                    osFreeMem(tc_file);
+                    if (mismatch)
+                    {
+                        return httpSendErrorResponse(connection, 500, "Broken installation, frontend+backend not on the same version. (Most likely a Proxmox Helper Script update bug, please ask the CREATOR of the script to fix it.)");
+                    }
+                }
+                else
+                {
+                    osFreeMem(tc_file);
+                }
+            }
+
             char_t *newUri = custom_asprintf("%s%s", client_ctx->settings->core.wwwdir, uri);
 
-            error = httpSendResponse(connection, newUri);
+            error = httpExtSendResponse(connection, newUri);
             free(newUri);
         }
         else
@@ -804,6 +850,12 @@ error_t httpServerTlsInitCallback(HttpConnection *connection, TlsContext *tlsCon
 error_t httpServerBoxTlsInitCallback(HttpConnection *connection, TlsContext *tlsContext)
 {
     settings_t *settings = get_settings(); // Overlay is currently unknown and settings in the context empty
+    /* The context is from the connection that had this slot before. Until the
+       first request tells which box this is, it must not count as that one. */
+    mutex_lock(MUTEX_CLIENT_CTX);
+    osMemset(&connection->private.client_ctx, 0x00, sizeof(client_ctx_t));
+    connection->private.authenticated = false;
+    mutex_unlock(MUTEX_CLIENT_CTX);
     TlsClientAuthMode authMode = TLS_CLIENT_AUTH_OPTIONAL;
     error_t error = httpServerConfigureTls(tlsContext, authMode);
 
@@ -940,16 +992,13 @@ void server_init(bool test)
     http_settings.uriNotFoundCallback = httpServerUriNotFoundCallback;
     http_settings.authCallback = httpServerAuthCallback;
     http_settings.port = settings_get_unsigned("core.server.http_port");
-    http_settings.allowOrigin = strdup(settings_get_string("core.allowOrigin"));
-    http_settings.isHttps = false;
+    httpExtSetAllowOrigin(settings_get_string("core.allowOrigin"));
 
     /* use them for HTTPS */
     https_web_settings = http_settings;
     https_web_settings.connections = httpsWebConnections;
     https_web_settings.port = settings_get_unsigned("core.server.https_web_port");
     https_web_settings.tlsInitCallback = httpServerTlsInitCallback;
-    https_web_settings.allowOrigin = strdup(settings_get_string("core.allowOrigin"));
-    https_web_settings.isHttps = true;
 
     /* use them for Box HTTPS */
     https_api_settings = https_web_settings;
@@ -1006,6 +1055,7 @@ void server_init(bool test)
         tonies_update();
         tonieboxes_update();
     }
+    tonies_startUpdateTask();
 
     systime_t last = osGetSystemTime();
     size_t openWebConnectionsLast = 0;
@@ -1026,27 +1076,11 @@ void server_init(bool test)
         size_t openConnections = 0;
         for (size_t i = 0; i < APP_HTTP_MAX_CONNECTIONS; i++)
         {
-            HttpConnection *conn = &httpsWebConnections[i];
-            if (!conn->running)
+            /* a browser, also when it asks for a box: it says nothing about the boxes */
+            if (httpsWebConnections[i].running)
             {
-                continue;
+                openConnections++;
             }
-            openConnections++;
-            mutex_lock(MUTEX_CLIENT_CTX);
-            client_ctx_t *client_ctx = &conn->private.client_ctx;
-            if (client_ctx->settings == NULL)
-            {
-                mutex_unlock(MUTEX_CLIENT_CTX);
-                continue;
-            }
-            settings_internal_t *internal = &client_ctx->settings->internal;
-            if (internal->config_used)
-            {
-                time_t curr_time = time(NULL);
-                internal->online = true;
-                internal->last_connection = curr_time;
-            }
-            mutex_unlock(MUTEX_CLIENT_CTX);
         }
         if (openConnections != openWebConnectionsLast)
         {
@@ -1070,7 +1104,11 @@ void server_init(bool test)
                 continue;
             }
             settings_internal_t *internal = &client_ctx->settings->internal;
-            if (internal->config_used)
+            /* only a box's own settings: the server's are copied into every box when they are loaded.
+               And not a client that is refused, like one with another certificate than the box's
+               pinned one: that is not the box. Without boxCertAuth nobody is refused. */
+            bool_t refused = client_ctx->settings->core.boxCertAuth && !conn->private.authenticated;
+            if (!refused && internal->config_used && internal->overlayNumber > 0)
             {
                 time_t curr_time = time(NULL);
                 internal->online = true;
@@ -1101,6 +1139,7 @@ void server_init(bool test)
         }
     }
     mqtt_server_deinit();
+    tonies_waitForUpdate();
     tonies_deinit();
     cache_deinit();
     mutex_manager_deinit();

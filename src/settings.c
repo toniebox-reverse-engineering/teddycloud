@@ -10,12 +10,25 @@
 #include "settings.h"
 #include "mutex_manager.h"
 #include "tls_adapter.h"
+#include "platform.h"
 
 #include "fs_port.h"
 #include "fs_ext.h"
 #include "os_ext.h"
 #include "server_helpers.h"
 #include "cert.h"
+
+int tc_log_level(void)
+{
+    return get_settings()->log.level;
+}
+
+bool tc_log_color(void)
+{
+    settings_t *settings = get_settings();
+    return settings->log.color && settings->internal.logColorSupport;
+}
+
 
 /* static functions*/
 static void settings_init_opt(setting_item_t *opt);
@@ -25,6 +38,7 @@ static void settings_generate_internal_dirs(settings_t *settings);
 static void settings_changed();
 static error_t settings_save_ovl(bool overlay);
 static error_t settings_load_ovl(bool overlay);
+static void settings_remember_file_time(bool overlay);
 static setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId);
 static char *settings_sanitize_box_id(const char *input_id);
 
@@ -39,7 +53,6 @@ static char *settings_sanitize_box_id(const char *input_id);
         }                      \
     } while (0)
 
-#define SETTINGS_LOAD_BUFFER_LEN 256
 #define OVERLAY_CONFIG_PREFIX "overlay."
 static settings_t Settings_Overlay[MAX_OVERLAYS];
 static setting_item_t *Option_Map_Overlay[MAX_OVERLAYS];
@@ -60,6 +73,7 @@ typedef struct
 } settings_parked_t;
 static settings_parked_t *settings_parked = NULL;
 static size_t settings_parked_len = 0;
+static size_t settings_parked_size = 0;
 
 static void settings_free_later(void *ptr)
 {
@@ -68,10 +82,21 @@ static void settings_free_later(void *ptr)
         return;
     }
     mutex_lock(MUTEX_SETTINGS_FREE);
-    settings_parked_t *grown = realloc(settings_parked, sizeof(settings_parked_t) * (settings_parked_len + 1));
+    /* grow by doubling: every reload parks each string of every overlay, one realloc per entry
+       made the reloads quadratic in the number of parked entries */
+    settings_parked_t *grown = settings_parked;
+    if (settings_parked_len == settings_parked_size)
+    {
+        size_t size = settings_parked_size ? settings_parked_size * 2 : 256;
+        grown = realloc(settings_parked, sizeof(settings_parked_t) * size);
+        if (grown != NULL)
+        {
+            settings_parked = grown;
+            settings_parked_size = size;
+        }
+    }
     if (grown != NULL)
     {
-        settings_parked = grown;
         settings_parked[settings_parked_len].ptr = ptr;
         settings_parked[settings_parked_len].when = time(NULL);
         settings_parked_len++;
@@ -105,6 +130,7 @@ static void settings_free_parked(bool all)
     {
         free(settings_parked);
         settings_parked = NULL;
+        settings_parked_size = 0;
     }
     mutex_unlock(MUTEX_SETTINGS_FREE);
 }
@@ -137,6 +163,7 @@ static void option_map_init(uint8_t settingsId)
     OPTION_INTERNAL_STRING("commonName", &settings->commonName, "default", "common name of the certificate (for overlays)", LEVEL_NONE)
     OPTION_INTERNAL_STRING("boxName", &settings->boxName, "Toniebox", "Name of the box", LEVEL_NONE)
     OPTION_INTERNAL_STRING("boxModel", &settings->boxModel, "", "Model of the box", LEVEL_NONE)
+    OPTION_INTERNAL_UNSIGNED("boxVersion", &settings->boxVersion, BOX_UNKNOWN, BOX_UNKNOWN, BOX_TB2, "Version (IC) of the box, persisted from the User Agent", LEVEL_NONE)
 
     OPTION_TREE_DESC("log", "Logging", LEVEL_DETAIL)
     OPTION_UNSIGNED("log.level", &settings->log.level, 4, 0, 6, "Loglevel", "0=off - 6=verbose", LEVEL_DETAIL)
@@ -221,6 +248,7 @@ static void option_map_init(uint8_t settingsId)
     OPTION_STRING("core.flex_uid", &settings->core.flex_uid, "", "Flex-Tonie UID", "UID which shall get selected audio files assigned", LEVEL_DETAIL)
     OPTION_UNSIGNED("core.settings_level", &settings->core.settings_level, 1, 1, 3, "Settings level", "1: Basic, 2: Detail, 3: Expert", LEVEL_BASIC)
     OPTION_BOOL("core.tonies_json_auto_update", &settings->core.tonies_json_auto_update, TRUE, "Auto-Update tonies.json", "Auto-Update tonies.json for Tonies information and images.", LEVEL_DETAIL)
+    OPTION_UNSIGNED("core.tonies_json_update_interval", &settings->core.tonies_json_update_interval, 24, 0, 168, "tonies.json update interval", "Hours between checks for a newer tonies.json while Auto-Update is on; 0 checks only at startup. Each check is delayed by up to 30 random minutes, and an unchanged tonies.json is not downloaded again.", LEVEL_DETAIL)
     OPTION_BOOL("core.full_taf_validation", &settings->core.full_taf_validation, FALSE, "Full TAF validation", "Validate TAFs by checking the audio length and the SHA1 hash. (may be slow, as file needs to be fully read!)", LEVEL_EXPERT)
     OPTION_BOOL("core.tap_taf_validation", &settings->core.tap_taf_validation, FALSE, "TAP TAF validation", "Validate TAFs of TAPs by checking the audio length and the SHA1 hash. (may be slow, as file needs to be fully read!)", LEVEL_EXPERT)
     OPTION_BOOL("core.track_pos_taf_validation", &settings->core.track_pos_taf_validation, TRUE, "Track position error TAF validation", "Validate TAFs when track position error occurs by checking the audio length and the SHA1 hash. (may be slow, as file needs to be fully read!)", LEVEL_DETAIL)
@@ -603,6 +631,7 @@ settings_t *get_settings_cn(const char *commonName)
                 osFreeMem(key);
 
                 settings_generate_internal_dirs(&Settings_Overlay[i]);
+                settings_load_client_certs_id(i);
                 Settings_Overlay[i].internal.config_used = true;
                 settings_save_ovl(true);
                 mutex_unlock(MUTEX_SETTINGS);
@@ -923,7 +952,7 @@ error_t settings_init(const char *cwd, const char *base_dir)
     settings_set_string("internal.version_web.v_long", WEB_FULL_NAME_LONG);
     settings_set_string("internal.version_web.v_full", WEB_FULL_NAME_FULL);
 
-    settings_set_bool("internal.logColorSupport", supportsAnsiColors());
+    settings_set_bool("internal.logColorSupport", platform_supports_ansi_colors());
     settings_set_bool("internal.autogen_certs", autogen_certs);
 
     Settings_Overlay[0].internal.config_init = true;
@@ -949,17 +978,25 @@ error_t settings_save()
     return err;
 }
 
+error_t settings_save_overlays()
+{
+    mutex_lock(MUTEX_SETTINGS);
+    /* The server's settings are not written here, so what is changed and unsaved there stays so */
+    bool config_changed = Settings_Overlay[0].internal.config_changed;
+    error_t err = settings_save_ovl(true);
+    Settings_Overlay[0].internal.config_changed = config_changed;
+    mutex_unlock(MUTEX_SETTINGS);
+
+    return err;
+}
+
 static error_t settings_save_ovl(bool overlay)
 {
     char_t *config_path = (!overlay ? config_file_path : config_overlay_file_path);
 
     TRACE_INFO("Save settings to %s\r\n", config_path);
-    FsFile *file = fsOpenFile(config_path, FS_FILE_MODE_WRITE | FS_FILE_MODE_TRUNC);
-    if (file == NULL)
-    {
-        TRACE_ERROR("Failed to open config file for writing\r\n");
-        return ERROR_DIRECTORY_NOT_FOUND;
-    }
+    char *content = NULL;
+    size_t length = 0;
 
     for (size_t i = 0; i < MAX_OVERLAYS; i++)
     {
@@ -984,7 +1021,7 @@ static error_t settings_save_ovl(bool overlay)
         while (option_map[pos].type != TYPE_END)
         {
             setting_item_t *opt = &option_map[pos];
-            if (!opt->internal || !osStrcmp(opt->option_name, "configVersion") || (overlay && (!osStrcmp(opt->option_name, "commonName") || !osStrcmp(opt->option_name, "boxName") || !osStrcmp(opt->option_name, "boxModel"))))
+            if (!opt->internal || !osStrcmp(opt->option_name, "configVersion") || (overlay && (!osStrcmp(opt->option_name, "commonName") || !osStrcmp(opt->option_name, "boxName") || !osStrcmp(opt->option_name, "boxModel") || !osStrcmp(opt->option_name, "boxVersion"))))
             {
                 char *overlayPrefix;
                 if (overlay)
@@ -1023,20 +1060,33 @@ static error_t settings_save_ovl(bool overlay)
                     buffer = custom_asprintf("");
                     break;
                 }
-                if (buffer)
+                size_t line_length = buffer ? osStrlen(buffer) : 0;
+                char *grown = buffer ? realloc(content, length + line_length + 1) : NULL;
+                if (grown)
                 {
-                    if (osStrlen(buffer) > 0)
-                    {
-                        fsWriteFile(file, buffer, osStrlen(buffer));
-                    }
-                    osFreeMem(buffer);
+                    content = grown;
+                    osMemcpy(&content[length], buffer, line_length);
+                    length += line_length;
                 }
+                osFreeMem(buffer);
                 osFreeMem(overlayPrefix);
+                if (!grown)
+                {
+                    free(content);
+                    return ERROR_OUT_OF_MEMORY;
+                }
             }
             pos++;
         }
     }
-    fsCloseFile(file);
+    error_t error = fsReplaceFile(config_path, content ? content : "", length);
+    free(content);
+    if (error != NO_ERROR)
+    {
+        TRACE_ERROR("Could not write %s\r\n", config_path);
+        return error;
+    }
+    settings_remember_file_time(overlay);
     Settings_Overlay[0].internal.config_changed = false;
 
     return NO_ERROR;
@@ -1089,190 +1139,175 @@ static error_t settings_load_ovl(bool overlay)
         return ERROR_ABORTED;
     }
 
-    // Buffer to hold the file content
-    char buffer[SETTINGS_LOAD_BUFFER_LEN];
-    size_t from_read;
-    size_t read_length;
-    bool last_line_incomplete = false;
-    char *line;
-    from_read = 0;
-    while (fsReadFile(file, &buffer[from_read], sizeof(buffer) - from_read - 1, &read_length) == NO_ERROR || last_line_incomplete)
+    // The whole file, with room for a missing newline at the end
+    char *buffer = osAllocMem((size_t)file_size + 2);
+    if (buffer == NULL)
     {
-        read_length = from_read + read_length;
-        buffer[read_length] = '\0';
+        fsCloseFile(file);
+        return ERROR_OUT_OF_MEMORY;
+    }
+    size_t length = 0;
+    result = file_size > 0 ? fsReadFile(file, buffer, file_size, &length) : NO_ERROR;
+    fsCloseFile(file);
+    if (result != NO_ERROR)
+    {
+        TRACE_WARNING("Failed to read config file\r\n");
+        osFreeMem(buffer);
+        return ERROR_ABORTED;
+    }
+    if (length > 0 && buffer[length - 1] != '\n')
+    {
+        TRACE_WARNING("Last line of config is missing a newline\r\n");
+        buffer[length++] = '\n';
+    }
+    buffer[length] = '\0';
 
-        // Process each line in the buffer
-        line = buffer;
-        char *next_line;
-
-        while ((next_line = strchr(line, '\n')) != NULL)
+    char *line = buffer;
+    char *next_line;
+    while ((next_line = strchr(line, '\n')) != NULL)
+    {
+        *next_line = '\0'; // Terminate the line at the newline character
+        if (next_line > line && next_line[-1] == '\r')
         {
-            *next_line = '\0'; // Terminate the line at the newline character
-
-            // Skip empty lines or lines starting with a comment character '#'
-            if (*line != '\0' && *line != '#')
-            {
-                // Split the line into option_name and value
-                char *option_name = strtok(line, "=");
-                char *value_str = &line[osStrlen(option_name) + 1];
-
-                char *overlay_unique_id = NULL;
-                char *tokenizer = NULL;
-                if (overlay && osStrncmp(OVERLAY_CONFIG_PREFIX, option_name, osStrlen(OVERLAY_CONFIG_PREFIX)) == 0)
-                {
-                    option_name += osStrlen(OVERLAY_CONFIG_PREFIX);
-                    tokenizer = strdup(option_name);
-                    overlay_unique_id = settings_sanitize_box_id((const char *)strtok(tokenizer, "."));
-                    option_name += osStrlen(overlay_unique_id) + 1;
-
-                    if (get_overlay_id(overlay_unique_id) == 0)
-                    {
-                        for (size_t i = 1; i < MAX_OVERLAYS; i++)
-                        {
-                            if (!Settings_Overlay[i].internal.config_used)
-                            {
-                                settings_set_string_id("internal.overlayUniqueId", overlay_unique_id, i);
-                                Settings_Overlay[i].internal.config_used = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (option_name != NULL && value_str != NULL)
-                {
-                    // Find the corresponding setting item
-                    setting_item_t *opt = settings_get_by_name_ovl(option_name, overlay_unique_id);
-                    if (opt != NULL)
-                    {
-                        // temporaries for the bounds-checked numeric cases below
-                        int32_t signedVal;
-                        uint32_t unsignedVal;
-                        // Update the setting value based on the type
-                        if (overlay)
-                        {
-                            opt->overlayed = true;
-                        }
-                        switch (opt->type)
-                        {
-                        case TYPE_BOOL:
-                            if (strcmp(value_str, "true") == 0)
-                                *((bool *)opt->ptr) = true;
-                            else if (strcmp(value_str, "false") == 0)
-                                *((bool *)opt->ptr) = false;
-                            else
-                                TRACE_WARNING("Invalid boolean value '%s' for setting '%s'\r\n", value_str, option_name);
-                            TRACE_DEBUG("%s=%s\r\n", opt->option_name, *((bool *)opt->ptr) ? "true" : "false");
-                            break;
-                        case TYPE_SIGNED:
-                            // Enforce the same min/max bounds the API setters apply, but only
-                            // when the option declares a real range (max > min). Options left
-                            // unbounded (e.g. internal counters with min == max) keep the raw
-                            // value, preserving previous behaviour.
-                            signedVal = atoi(value_str);
-                            if (opt->max.signed_value > opt->min.signed_value &&
-                                (signedVal < opt->min.signed_value || signedVal > opt->max.signed_value))
-                            {
-                                TRACE_WARNING("Value %d for '%s' out of range [%d, %d]; keeping %d\r\n",
-                                              signedVal, option_name, opt->min.signed_value,
-                                              opt->max.signed_value, *((int32_t *)opt->ptr));
-                            }
-                            else
-                            {
-                                *((int32_t *)opt->ptr) = signedVal;
-                            }
-                            TRACE_DEBUG("%s=%d\r\n", opt->option_name, *((int32_t *)opt->ptr));
-                            break;
-                        case TYPE_UNSIGNED:
-                        case TYPE_HEX:
-                            unsignedVal = strtoul(value_str, NULL, 10);
-                            if (opt->max.unsigned_value > opt->min.unsigned_value &&
-                                (unsignedVal < opt->min.unsigned_value || unsignedVal > opt->max.unsigned_value))
-                            {
-                                TRACE_WARNING("Value %u for '%s' out of range [%llu, %llu]; keeping %u\r\n",
-                                              unsignedVal, option_name,
-                                              (unsigned long long)opt->min.unsigned_value,
-                                              (unsigned long long)opt->max.unsigned_value,
-                                              *((uint32_t *)opt->ptr));
-                            }
-                            else
-                            {
-                                *((uint32_t *)opt->ptr) = unsignedVal;
-                            }
-                            TRACE_DEBUG("%s=%u\r\n", opt->option_name, *((uint32_t *)opt->ptr));
-                            break;
-                        case TYPE_FLOAT:
-                            *((float *)opt->ptr) = strtof(value_str, NULL);
-                            TRACE_DEBUG("%s=%f\r\n", opt->option_name, *((float *)opt->ptr));
-                            break;
-                        case TYPE_STRING:
-                            {
-                                char *old = *((char **)opt->ptr);
-                                *((char **)opt->ptr) = strdup(value_str);
-                                settings_free_later(old);
-                            }
-                            TRACE_DEBUG("%s=%s\r\n", opt->option_name, *((char **)opt->ptr));
-                            break;
-
-                        default:
-                            opt->overlayed = false;
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        TRACE_WARNING("Setting item '%s' not found\r\n", option_name);
-                    }
-                }
-                osFreeMem(overlay_unique_id);
-                osFreeMem(tokenizer);
-            }
-
-            line = next_line + 1; // Move to the next line
+            next_line[-1] = '\0'; // edited on Windows
         }
 
-        if (last_line_incomplete && read_length == 0)
-            break;
-
-        // Check if the last line is incomplete (does not end with a newline character)
-        last_line_incomplete = (buffer[read_length - 1] != '\n');
-        if (last_line_incomplete)
+        // Skip empty lines or lines starting with a comment character '#'
+        if (*line != '\0' && *line != '#')
         {
-            if (line == buffer)
+            // Split the line into option_name and value
+            char *option_name = line;
+            char *value_str = strchr(line, '=');
+            if (value_str != NULL)
             {
-                if (read_length == SETTINGS_LOAD_BUFFER_LEN - 1)
+                *value_str++ = '\0';
+            }
+
+            char *overlay_unique_id = NULL;
+            if (overlay && osStrncmp(OVERLAY_CONFIG_PREFIX, option_name, osStrlen(OVERLAY_CONFIG_PREFIX)) == 0)
+            {
+                char *box_id = option_name + osStrlen(OVERLAY_CONFIG_PREFIX);
+                char *box_id_end = strchr(box_id, '.');
+                if (box_id_end != NULL)
                 {
-                    TRACE_ERROR("Cannot read config file, line too big for buffer, skipping line %s\r\n", line);
-                    while (fsReadFile(file, &buffer[0], 1, &read_length) == NO_ERROR)
+                    *box_id_end = '\0';
+                    overlay_unique_id = settings_sanitize_box_id(box_id);
+                    option_name = box_id_end + 1;
+                }
+
+                if (overlay_unique_id == NULL || *overlay_unique_id == '\0')
+                {
+                    value_str = NULL;
+                }
+                else if (get_overlay_id(overlay_unique_id) == 0)
+                {
+                    for (size_t i = 1; i < MAX_OVERLAYS; i++)
                     {
-                        if (line[0] == '\n')
+                        if (!Settings_Overlay[i].internal.config_used)
                         {
+                            settings_set_string_id("internal.overlayUniqueId", overlay_unique_id, i);
+                            Settings_Overlay[i].internal.config_used = true;
                             break;
                         }
                     }
-                    from_read = 0;
-                    read_length = 0;
                 }
-                else
-                {
-                    TRACE_WARNING("Last line of config is missing a newline %s\r\n", line);
-                    from_read++;
-                    read_length++;
-                    line[read_length - 1] = '\n';
-                }
+            }
+
+            if (value_str == NULL)
+            {
+                TRACE_WARNING("Ignoring incomplete config line '%.64s'\r\n", line);
             }
             else
             {
-                from_read = strlen(line);
-                memmove(buffer, line, from_read);
+                // Find the corresponding setting item
+                setting_item_t *opt = settings_get_by_name_ovl(option_name, overlay_unique_id);
+                if (opt != NULL)
+                {
+                    // temporaries for the bounds-checked numeric cases below
+                    int32_t signedVal;
+                    uint32_t unsignedVal;
+                    // Update the setting value based on the type
+                    if (overlay)
+                    {
+                        opt->overlayed = true;
+                    }
+                    switch (opt->type)
+                    {
+                    case TYPE_BOOL:
+                        if (strcmp(value_str, "true") == 0)
+                            *((bool *)opt->ptr) = true;
+                        else if (strcmp(value_str, "false") == 0)
+                            *((bool *)opt->ptr) = false;
+                        else
+                            TRACE_WARNING("Invalid boolean value '%s' for setting '%s'\r\n", value_str, option_name);
+                        TRACE_DEBUG("%s=%s\r\n", opt->option_name, *((bool *)opt->ptr) ? "true" : "false");
+                        break;
+                    case TYPE_SIGNED:
+                        // Enforce the same min/max bounds the API setters apply, but only
+                        // when the option declares a real range (max > min). Options left
+                        // unbounded (e.g. internal counters with min == max) keep the raw
+                        // value, preserving previous behaviour.
+                        signedVal = atoi(value_str);
+                        if (opt->max.signed_value > opt->min.signed_value &&
+                            (signedVal < opt->min.signed_value || signedVal > opt->max.signed_value))
+                        {
+                            TRACE_WARNING("Value %d for '%s' out of range [%d, %d]; keeping %d\r\n",
+                                          signedVal, option_name, opt->min.signed_value,
+                                          opt->max.signed_value, *((int32_t *)opt->ptr));
+                        }
+                        else
+                        {
+                            *((int32_t *)opt->ptr) = signedVal;
+                        }
+                        TRACE_DEBUG("%s=%d\r\n", opt->option_name, *((int32_t *)opt->ptr));
+                        break;
+                    case TYPE_UNSIGNED:
+                    case TYPE_HEX:
+                        unsignedVal = strtoul(value_str, NULL, 10);
+                        if (opt->max.unsigned_value > opt->min.unsigned_value &&
+                            (unsignedVal < opt->min.unsigned_value || unsignedVal > opt->max.unsigned_value))
+                        {
+                            TRACE_WARNING("Value %u for '%s' out of range [%llu, %llu]; keeping %u\r\n",
+                                          unsignedVal, option_name,
+                                          (unsigned long long)opt->min.unsigned_value,
+                                          (unsigned long long)opt->max.unsigned_value,
+                                          *((uint32_t *)opt->ptr));
+                        }
+                        else
+                        {
+                            *((uint32_t *)opt->ptr) = unsignedVal;
+                        }
+                        TRACE_DEBUG("%s=%u\r\n", opt->option_name, *((uint32_t *)opt->ptr));
+                        break;
+                    case TYPE_FLOAT:
+                        *((float *)opt->ptr) = strtof(value_str, NULL);
+                        TRACE_DEBUG("%s=%f\r\n", opt->option_name, *((float *)opt->ptr));
+                        break;
+                    case TYPE_STRING:
+                        {
+                            char *old = *((char **)opt->ptr);
+                            *((char **)opt->ptr) = strdup(value_str);
+                            settings_free_later(old);
+                        }
+                        TRACE_DEBUG("%s=%s\r\n", opt->option_name, *((char **)opt->ptr));
+                        break;
+
+                    default:
+                        opt->overlayed = false;
+                        break;
+                    }
+                }
+                else
+                {
+                    TRACE_WARNING("Setting item '%s' not found\r\n", option_name);
+                }
             }
+            osFreeMem(overlay_unique_id);
         }
-        else
-        {
-            from_read = 0;
-        }
+
+        line = next_line + 1; // Move to the next line
     }
-    fsCloseFile(file);
+    osFreeMem(buffer);
     if (overlay)
     {
         for (uint8_t i = 1; i < MAX_OVERLAYS; i++)
@@ -1321,9 +1356,18 @@ static error_t settings_load_ovl(bool overlay)
         }
         Settings_Overlay[0].internal.config_changed = false;
     }
+    settings_remember_file_time(overlay);
 
+    return NO_ERROR;
+}
+
+/* settings_loop reloads a config file whose time differs from the one remembered here. A file this
+   server wrote itself must not count as changed: the reload resets every overlay and drops their
+   internal values. */
+static void settings_remember_file_time(bool overlay)
+{
     FsFileStat stat;
-    if (fsGetFileStat(config_path, &stat) == NO_ERROR)
+    if (fsGetFileStat(!overlay ? config_file_path : config_overlay_file_path, &stat) == NO_ERROR)
     {
         if (overlay)
         {
@@ -1334,8 +1378,6 @@ static error_t settings_load_ovl(bool overlay)
             settings_last_load = stat.modified;
         }
     }
-
-    return NO_ERROR;
 }
 
 uint16_t settings_get_size()
@@ -1791,21 +1833,21 @@ void settings_loop()
 {
     FsFileStat stat;
     settings_free_parked(false);
-    if (fsGetFileStat(config_file_path, &stat) == NO_ERROR)
+    /* Under the lock: settings_save holds it from writing a file until its new time is remembered,
+       so a file in the middle of being saved does not look changed. */
+    mutex_lock(MUTEX_SETTINGS);
+    bool changed = fsGetFileStat(config_file_path, &stat) == NO_ERROR && compareDateTime(&stat.modified, &settings_last_load);
+    bool changed_ovl = fsGetFileStat(config_overlay_file_path, &stat) == NO_ERROR && compareDateTime(&stat.modified, &settings_last_load_ovl);
+    mutex_unlock(MUTEX_SETTINGS);
+    if (changed)
     {
-        if (compareDateTime(&stat.modified, &settings_last_load))
-        {
-            TRACE_INFO("Settings file changed. Reloading.\r\n");
-            settings_load();
-        }
+        TRACE_INFO("Settings file changed. Reloading.\r\n");
+        settings_load();
     }
-    if (fsGetFileStat(config_overlay_file_path, &stat) == NO_ERROR)
+    else if (changed_ovl)
     {
-        if (compareDateTime(&stat.modified, &settings_last_load_ovl))
-        {
-            TRACE_INFO("Overlay settings file changed. Reloading.\r\n");
-            settings_load();
-        }
+        TRACE_INFO("Overlay settings file changed. Reloading.\r\n");
+        settings_load();
     }
 }
 
@@ -1847,7 +1889,7 @@ bool settings_set_by_string_id(const char *item, const char *value, uint8_t sett
     if (opt == NULL)
     {
         TRACE_ERROR("Settings: %s not found\r\n", item);
-        return ERROR_NOT_FOUND;
+        return false;
     }
     else if (opt)
     {
