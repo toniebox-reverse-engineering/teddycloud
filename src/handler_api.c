@@ -2542,7 +2542,12 @@ error_t handleApiContentDownload(HttpConnection *connection, const char_t *uri, 
     }
     else
     {
-        osMemcpy(connection->private.authentication_token, contentJson.cloud_auth, contentJson.cloud_auth_len);
+        /* the length comes from the json file; without a valid token, do not send the one of an earlier request */
+        osMemset(connection->private.authentication_token, 0, sizeof(connection->private.authentication_token));
+        if (contentJson.cloud_auth != NULL && contentJson.cloud_auth_len == sizeof(connection->private.authentication_token))
+        {
+            osMemcpy(connection->private.authentication_token, contentJson.cloud_auth, contentJson.cloud_auth_len);
+        }
         osSprintf((char *)uri, "/v2/content/%s", ruid);
         error = handleCloudContent(connection, uri, queryString, client_ctx, false, forceCloud);
     }
