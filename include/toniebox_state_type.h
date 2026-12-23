@@ -53,6 +53,7 @@ typedef struct
     bool valid;
     uint32_t audio_id;
     bool custom;
+    bool placed; /* on the box right now; uid and valid still tell the last one after it was removed */
 } toniebox_state_tag_t;
 
 typedef struct

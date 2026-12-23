@@ -30,6 +30,7 @@
 #include "libraryMeta.h"
 #include "mutex_manager.h"
 #include "zip_writer.h"
+#include "toniebox_state.h"
 
 error_t parsePostData(HttpConnection *connection, char_t *post_data, size_t buffer_size)
 {
@@ -438,6 +439,24 @@ error_t handleApiGetBoxes(HttpConnection *connection, const char_t *uri, const c
         cJSON_AddStringToObject(jsonEntry, "boxName", settings->boxName);
         cJSON_AddStringToObject(jsonEntry, "boxModel", settings->boxModel); // TODO add color name + url
         cJSON_AddNumberToObject(jsonEntry, "boxVersion", settings->boxVersion);
+
+        /* only boxes that send their log (RTNL) tell about it */
+        toniebox_state_tag_t tag = get_toniebox_state_id(i)->tag;
+        if (tag.placed)
+        {
+            char ruid[17];
+            for (size_t pos = 0; pos < 8; pos++)
+            {
+                osSprintf(&ruid[2 * pos], "%02x", (unsigned int)((tag.uid >> (8 * pos)) & 0xFF));
+            }
+            cJSON *jsonTag = cJSON_AddObjectToObject(jsonEntry, "currentTag");
+            cJSON_AddStringToObject(jsonTag, "ruid", ruid);
+            cJSON_AddBoolToObject(jsonTag, "valid", tag.valid);
+        }
+        else
+        {
+            cJSON_AddNullToObject(jsonEntry, "currentTag");
+        }
 
         cJSON_AddItemToArray(jsonArray, jsonEntry);
     }
