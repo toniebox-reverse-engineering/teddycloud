@@ -847,6 +847,12 @@ error_t httpServerTlsInitCallback(HttpConnection *connection, TlsContext *tlsCon
 error_t httpServerBoxTlsInitCallback(HttpConnection *connection, TlsContext *tlsContext)
 {
     settings_t *settings = get_settings(); // Overlay is currently unknown and settings in the context empty
+    /* The context is from the connection that had this slot before. Until the
+       first request tells which box this is, it must not count as that one. */
+    mutex_lock(MUTEX_CLIENT_CTX);
+    osMemset(&connection->private.client_ctx, 0x00, sizeof(client_ctx_t));
+    connection->private.authenticated = false;
+    mutex_unlock(MUTEX_CLIENT_CTX);
     TlsClientAuthMode authMode = TLS_CLIENT_AUTH_OPTIONAL;
     error_t error = httpServerConfigureTls(tlsContext, authMode);
 
@@ -1095,8 +1101,11 @@ void server_init(bool test)
                 continue;
             }
             settings_internal_t *internal = &client_ctx->settings->internal;
-            /* only a box's own settings: the server's are copied into every box when they are loaded */
-            if (internal->config_used && internal->overlayNumber > 0)
+            /* only a box's own settings: the server's are copied into every box when they are loaded.
+               And not a client that is refused, like one with another certificate than the box's
+               pinned one: that is not the box. Without boxCertAuth nobody is refused. */
+            bool_t refused = client_ctx->settings->core.boxCertAuth && !conn->private.authenticated;
+            if (!refused && internal->config_used && internal->overlayNumber > 0)
             {
                 time_t curr_time = time(NULL);
                 internal->online = true;

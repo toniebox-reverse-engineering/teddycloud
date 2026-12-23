@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
 
 #include "core/net.h"
 #include "core/ip.h"
@@ -578,6 +579,62 @@ void mqtt_get_settings(mqtt_ctx_t *mqtt_ctx)
     mqtt_ctx->retain_will = settings_get_bool("mqtt.retain_will");
 }
 
+typedef struct
+{
+    /* the box's settings are looked up by this: deleting a box moves the ones after it to other overlays */
+    char unique_id[MAX_LEN];
+    /* The overlay the box had with its last request. A stream stays with the state of
+       the overlay it was started on, so this is where one is stopped. */
+    uint8_t stream_overlay_id;
+    /* the Online state that was published last, to publish it again when it changes */
+    bool_t online_known;
+    bool_t online_sent;
+    /* when the box had a connection last, as seen here: reloading the settings resets the box's own time */
+    time_t last_seen;
+} mqtt_box_cmd_ctx_t;
+
+static mqtt_box_cmd_ctx_t mqtt_box_cmd_contexts[MQTT_BOX_INSTANCES];
+
+/* The overlay the box has now, 0 when it was deleted */
+static uint8_t mqtt_box_overlay(const mqtt_box_cmd_ctx_t *cmd_ctx)
+{
+    return get_overlay_id(cmd_ctx->unique_id);
+}
+
+/* A box is online while it has a connection open. It is reported offline only
+   after it had none for this long, so that a reconnect does not show up as
+   offline and online again. */
+#define MQTT_BOX_OFFLINE_DELAY_S 10
+
+static void mqtt_box_online_publish(t_ha_info *ha_info, mqtt_box_cmd_ctx_t *cmd_ctx, bool_t changes_only)
+{
+    time_t now = time(NULL);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    if (overlay_id > 0 && get_settings_id(overlay_id)->internal.online)
+    {
+        cmd_ctx->last_seen = now;
+    }
+    /* a time in the future is from before the clock was set back */
+    bool_t online = cmd_ctx->last_seen > 0 && cmd_ctx->last_seen <= now && now <= cmd_ctx->last_seen + MQTT_BOX_OFFLINE_DELAY_S;
+
+    if (changes_only && cmd_ctx->online_known && cmd_ctx->online_sent == online)
+    {
+        return;
+    }
+    char topic[sizeof(ha_info->base_topic) + sizeof("/Online")];
+    osSnprintf(topic, sizeof(topic), "%s/Online", ha_info->base_topic);
+    if (mqtt_publish(topic, online ? "ON" : "OFF"))
+    {
+        cmd_ctx->online_known = true;
+        cmd_ctx->online_sent = online;
+    }
+    else
+    {
+        /* the queue is full, try again with the next round */
+        cmd_ctx->online_known = false;
+    }
+}
+
 void mqtt_thread(void *arg)
 {
     (void)arg; // unused but Alpines compiler complains if arg is missing.
@@ -702,6 +759,8 @@ void mqtt_thread(void *arg)
         {
             if (ha_box_instances[pos].initialized)
             {
+                /* ha_loop sends the states once a minute only, a box going online or offline is sent right away */
+                mqtt_box_online_publish(&ha_box_instances[pos], &mqtt_box_cmd_contexts[pos], true);
                 ha_loop(&ha_box_instances[pos]);
             }
         }
@@ -888,12 +947,15 @@ void mqtt_settings_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx, 
     }
 }
 
-typedef struct
+void mqtt_box_online_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx)
 {
-    uint8_t overlay_id;
-} mqtt_box_cmd_ctx_t;
-
-static mqtt_box_cmd_ctx_t mqtt_box_cmd_contexts[MQTT_BOX_INSTANCES];
+    mqtt_box_cmd_ctx_t *cmd_ctx = (mqtt_box_cmd_ctx_t *)ctx;
+    if (!cmd_ctx)
+    {
+        return;
+    }
+    mqtt_box_online_publish(ha_info, cmd_ctx, false);
+}
 
 void mqtt_box_cmd_stop_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx, const char *payload)
 {
@@ -902,8 +964,8 @@ void mqtt_box_cmd_stop_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *c
     {
         return;
     }
-    TRACE_INFO("Received stop command for overlay %" PRIu8 "\r\n", cmd_ctx->overlay_id);
-    tbs_cmd_stop(cmd_ctx->overlay_id);
+    TRACE_INFO("Received stop command for overlay %" PRIu8 "\r\n", cmd_ctx->stream_overlay_id);
+    tbs_cmd_stop(cmd_ctx->stream_overlay_id);
 }
 
 void mqtt_box_cmd_vol_spk_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx, const char *payload)
@@ -914,8 +976,9 @@ void mqtt_box_cmd_vol_spk_rx(t_ha_info *ha_info, const t_ha_entity *entity, void
         return;
     }
     uint32_t val = (uint32_t)atoi(payload);
-    TRACE_INFO("Received volLimitSpk=%" PRIu32 " for overlay %" PRIu8 "\r\n", val, cmd_ctx->overlay_id);
-    tbs_cmd_set_vol_limit_spk(cmd_ctx->overlay_id, val);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    TRACE_INFO("Received volLimitSpk=%" PRIu32 " for overlay %" PRIu8 "\r\n", val, overlay_id);
+    tbs_cmd_set_vol_limit_spk(overlay_id, val);
 }
 
 void mqtt_box_cmd_vol_spk_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx)
@@ -925,7 +988,12 @@ void mqtt_box_cmd_vol_spk_tx(t_ha_info *ha_info, const t_ha_entity *entity, void
     {
         return;
     }
-    settings_t *settings = get_settings_id(cmd_ctx->overlay_id);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    if (overlay_id == 0)
+    {
+        return;
+    }
+    settings_t *settings = get_settings_id(overlay_id);
     char buf[12];
     osSnprintf(buf, sizeof(buf), "%" PRIu32, settings->toniebox.max_vol_spk);
     ha_transmit(ha_info, entity, buf);
@@ -939,8 +1007,9 @@ void mqtt_box_cmd_vol_hdp_rx(t_ha_info *ha_info, const t_ha_entity *entity, void
         return;
     }
     uint32_t val = (uint32_t)atoi(payload);
-    TRACE_INFO("Received volLimitHdp=%" PRIu32 " for overlay %" PRIu8 "\r\n", val, cmd_ctx->overlay_id);
-    tbs_cmd_set_vol_limit_hdp(cmd_ctx->overlay_id, val);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    TRACE_INFO("Received volLimitHdp=%" PRIu32 " for overlay %" PRIu8 "\r\n", val, overlay_id);
+    tbs_cmd_set_vol_limit_hdp(overlay_id, val);
 }
 
 void mqtt_box_cmd_vol_hdp_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx)
@@ -950,7 +1019,12 @@ void mqtt_box_cmd_vol_hdp_tx(t_ha_info *ha_info, const t_ha_entity *entity, void
     {
         return;
     }
-    settings_t *settings = get_settings_id(cmd_ctx->overlay_id);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    if (overlay_id == 0)
+    {
+        return;
+    }
+    settings_t *settings = get_settings_id(overlay_id);
     char buf[12];
     osSnprintf(buf, sizeof(buf), "%" PRIu32, settings->toniebox.max_vol_hdp);
     ha_transmit(ha_info, entity, buf);
@@ -964,8 +1038,9 @@ void mqtt_box_cmd_led_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *ct
         return;
     }
     uint32_t val = (uint32_t)atoi(payload);
-    TRACE_INFO("Received led=%" PRIu32 " for overlay %" PRIu8 "\r\n", val, cmd_ctx->overlay_id);
-    tbs_cmd_set_led(cmd_ctx->overlay_id, val);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    TRACE_INFO("Received led=%" PRIu32 " for overlay %" PRIu8 "\r\n", val, overlay_id);
+    tbs_cmd_set_led(overlay_id, val);
 }
 
 void mqtt_box_cmd_led_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx)
@@ -975,7 +1050,12 @@ void mqtt_box_cmd_led_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ct
     {
         return;
     }
-    settings_t *settings = get_settings_id(cmd_ctx->overlay_id);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    if (overlay_id == 0)
+    {
+        return;
+    }
+    settings_t *settings = get_settings_id(overlay_id);
     char buf[12];
     osSnprintf(buf, sizeof(buf), "%" PRIu32, settings->toniebox.led);
     ha_transmit(ha_info, entity, buf);
@@ -989,8 +1069,9 @@ void mqtt_box_cmd_slap_en_rx(t_ha_info *ha_info, const t_ha_entity *entity, void
         return;
     }
     bool enabled = !osStrcasecmp(payload, "TRUE");
-    TRACE_INFO("Received slapEnabled=%s for overlay %" PRIu8 "\r\n", enabled ? "true" : "false", cmd_ctx->overlay_id);
-    tbs_cmd_set_slap_enabled(cmd_ctx->overlay_id, enabled);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    TRACE_INFO("Received slapEnabled=%s for overlay %" PRIu8 "\r\n", enabled ? "true" : "false", overlay_id);
+    tbs_cmd_set_slap_enabled(overlay_id, enabled);
 }
 
 void mqtt_box_cmd_slap_en_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx)
@@ -1000,7 +1081,12 @@ void mqtt_box_cmd_slap_en_tx(t_ha_info *ha_info, const t_ha_entity *entity, void
     {
         return;
     }
-    settings_t *settings = get_settings_id(cmd_ctx->overlay_id);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    if (overlay_id == 0)
+    {
+        return;
+    }
+    settings_t *settings = get_settings_id(overlay_id);
     ha_transmit(ha_info, entity, settings->toniebox.slap_enabled ? "TRUE" : "FALSE");
 }
 
@@ -1012,8 +1098,9 @@ void mqtt_box_cmd_slap_dir_rx(t_ha_info *ha_info, const t_ha_entity *entity, voi
         return;
     }
     bool back_left = !osStrcasecmp(payload, "TRUE");
-    TRACE_INFO("Received slapDir=%s for overlay %" PRIu8 "\r\n", back_left ? "back-left" : "forw-left", cmd_ctx->overlay_id);
-    tbs_cmd_set_slap_dir(cmd_ctx->overlay_id, back_left);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    TRACE_INFO("Received slapDir=%s for overlay %" PRIu8 "\r\n", back_left ? "back-left" : "forw-left", overlay_id);
+    tbs_cmd_set_slap_dir(overlay_id, back_left);
 }
 
 void mqtt_box_cmd_slap_dir_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx)
@@ -1023,7 +1110,12 @@ void mqtt_box_cmd_slap_dir_tx(t_ha_info *ha_info, const t_ha_entity *entity, voi
     {
         return;
     }
-    settings_t *settings = get_settings_id(cmd_ctx->overlay_id);
+    uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
+    if (overlay_id == 0)
+    {
+        return;
+    }
+    settings_t *settings = get_settings_id(overlay_id);
     ha_transmit(ha_info, entity, settings->toniebox.slap_back_left ? "TRUE" : "FALSE");
 }
 
@@ -1046,6 +1138,12 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
     {
         TRACE_INFO("Skipping client '%s' (cn: '%s')\r\n", box_name, box_id);
         return ERROR_ABORTED; // Skip clients without an overlay / box
+    }
+    const char *overlay_unique_id = client_ctx->settings->internal.overlayUniqueId;
+    if (!overlay_unique_id || overlay_unique_id[0] == '\0')
+    {
+        /* the settings are being loaded again, the box is registered with its next event */
+        return ERROR_ABORTED;
     }
 
     ha_setup(ha_box_instance);
@@ -1255,8 +1353,23 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
     int cmd_ctx_idx = (int)(ha_box_instance - ha_box_instances);
     if (cmd_ctx_idx >= 0 && cmd_ctx_idx < MQTT_BOX_INSTANCES)
     {
-        mqtt_box_cmd_contexts[cmd_ctx_idx].overlay_id = client_ctx->settings->internal.overlayNumber;
+        mqtt_box_cmd_contexts[cmd_ctx_idx].online_known = false;
+        mqtt_box_cmd_contexts[cmd_ctx_idx].stream_overlay_id = client_ctx->settings->internal.overlayNumber;
+        osSnprintf(mqtt_box_cmd_contexts[cmd_ctx_idx].unique_id, sizeof(mqtt_box_cmd_contexts[cmd_ctx_idx].unique_id), "%s", overlay_unique_id);
+        /* a box is registered by a request of its own, the server notices its connection a moment later */
+        mqtt_box_cmd_contexts[cmd_ctx_idx].last_seen = time(NULL);
         mqtt_box_cmd_ctx_t *cmd_ctx = &mqtt_box_cmd_contexts[cmd_ctx_idx];
+
+        memset(&entity, 0x00, sizeof(entity));
+        entity.id = "Online";
+        entity.name = "Online";
+        entity.type = ha_binary_sensor;
+        entity.dev_class = "connectivity";
+        entity.ent_cat = "diagnostic";
+        entity.stat_t = "%s/Online";
+        entity.transmit = mqtt_box_online_tx;
+        entity.transmit_ctx = cmd_ctx;
+        ha_add(ha_box_instance, &entity);
 
         memset(&entity, 0x00, sizeof(entity));
         entity.id = "CmdStop";
@@ -1359,6 +1472,18 @@ t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
         if (ha_box_instances[pos].initialized && !osStrcasecmp(name, ha_box_instances[pos].id))
         {
             ret = &ha_box_instances[pos];
+            /* Deleting a box moves the ones after it to other overlays. A request that was
+               already running then still points to the overlay the box had, which may be
+               empty or another box's by now. */
+            const char *common_name = client_ctx->settings->commonName;
+            const char *unique_id = client_ctx->settings->internal.overlayUniqueId;
+            if (client_ctx->settings->internal.overlayNumber > 0 &&
+                common_name && box_id && !osStrcmp(common_name, box_id) &&
+                unique_id && unique_id[0] != '\0')
+            {
+                osSnprintf(mqtt_box_cmd_contexts[pos].unique_id, sizeof(mqtt_box_cmd_contexts[pos].unique_id), "%s", unique_id);
+                mqtt_box_cmd_contexts[pos].stream_overlay_id = client_ctx->settings->internal.overlayNumber;
+            }
             break;
         }
     }
