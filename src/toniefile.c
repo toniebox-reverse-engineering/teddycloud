@@ -698,9 +698,111 @@ static bool_t ffmpeg_parse_seconds(const char *p, uint64_t *sample)
     return true;
 }
 
+/* The sample count at the end of the last ogg page that starts in a block of a TAF. A block starts with a page. */
+static bool_t toniefile_block_end_granule(FsFile *file, uint32_t block, uint64_t *granule)
+{
+    uint8_t buffer[TONIEFILE_FRAME_SIZE];
+    size_t length = 0;
+    /* fsSeekFile takes an int */
+    if (block >= INT32_MAX / TONIEFILE_FRAME_SIZE - 1)
+    {
+        return false;
+    }
+    if (fsSeekFile(file, TONIEFILE_FRAME_SIZE + TONIEFILE_FRAME_SIZE * (int_t)block, SEEK_SET) != NO_ERROR || fsReadFile(file, buffer, sizeof(buffer), &length) != NO_ERROR)
+    {
+        return false;
+    }
+    bool_t found = false;
+    size_t pos = 0;
+    while (pos + OGG_HEADER_LENGTH <= length && osMemcmp(&buffer[pos], "OggS", 4) == 0)
+    {
+        size_t segments = buffer[pos + 26];
+        if (pos + OGG_HEADER_LENGTH + segments > length)
+        {
+            break;
+        }
+        size_t body = 0;
+        for (size_t i = 0; i < segments; i++)
+        {
+            body += buffer[pos + OGG_HEADER_LENGTH + i];
+        }
+        uint64_t value = 0;
+        for (size_t i = 0; i < 8; i++)
+        {
+            value |= (uint64_t)buffer[pos + 6 + i] << (8 * i);
+        }
+        /* all bits set: no packet ends on this page */
+        if (value != UINT64_MAX)
+        {
+            *granule = value;
+            found = true;
+        }
+        pos += OGG_HEADER_LENGTH + segments + body;
+    }
+    return found;
+}
+
+/* The starts of the tracks of a TAF as samples of its decoded audio, see ffmpeg_read_chapters */
+static error_t toniefile_read_tracks(const char *input_source, uint64_t *samples, size_t max, size_t *count)
+{
+    /* the header of this very file: getTonieInfo may follow a content json to another one */
+    FsFile *file = fsOpenFile(input_source, FS_FILE_MODE_READ);
+    if (file == NULL)
+    {
+        return ERROR_FILE_OPENING_FAILED;
+    }
+    TonieboxAudioFileHeader *tafHeader = readTafHeader(file, input_source);
+    error_t error = (tafHeader == NULL) ? ERROR_INVALID_FILE : NO_ERROR;
+    /* the first track listed is the start of the file, whatever its block */
+    for (size_t i = 1; error == NO_ERROR && i < tafHeader->n_track_page_nums; i++)
+    {
+        uint32_t block = tafHeader->track_page_nums[i];
+        if (block == 0)
+        {
+            continue;
+        }
+        /* A track starts where the block before it ends. The decoder leaves out the few samples the Opus
+           header tells it to skip, so this is that little behind the start: the encoder is then past the
+           block it has to end, not just short of it, and a TAF keeps its track starts when encoded again. */
+        uint64_t granule = 0;
+        if (!toniefile_block_end_granule(file, block - 1, &granule))
+        {
+            TRACE_ERROR("Track %" PRIuSIZE " of %s starts at block %" PRIu32 ", which cannot be read\r\n", i, input_source, block);
+            error = ERROR_INVALID_FILE;
+            break;
+        }
+        if (granule == 0)
+        {
+            continue;
+        }
+        if (*count < max)
+        {
+            samples[*count] = granule;
+        }
+        (*count)++;
+    }
+    if (tafHeader != NULL)
+    {
+        toniebox_audio_file_header__free_unpacked(tafHeader, NULL);
+    }
+    fsCloseFile(file);
+    if (error != NO_ERROR)
+    {
+        *count = 0;
+        return error;
+    }
+    TRACE_INFO("%" PRIuSIZE " tracks start inside %s\r\n", *count, input_source);
+    return NO_ERROR;
+}
+
 error_t ffmpeg_read_chapters(const char *input_source, uint64_t *samples, size_t max, size_t *count)
 {
     *count = 0;
+    if (toniefile_is_valid(input_source))
+    {
+        /* ffprobe cannot read a TAF, and its chapters are its tracks */
+        return toniefile_read_tracks(input_source, samples, max, count);
+    }
 #ifdef FFMPEG_DECODING
     char command[1024];
     char quoted_source[sizeof(command)];

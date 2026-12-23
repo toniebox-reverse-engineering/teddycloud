@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 /api/fileEncode takes chapters=<n>: the chapters source n carries, like those of an
-audio book in one MP3, become the tracks of the TAF.
+audio book in one MP3, become the tracks of the TAF. The chapters of a TAF are its tracks.
 
 The sources are made with ffmpeg: white noise with chapter marks.
 
@@ -94,6 +94,33 @@ class EncodeChapters(Base):
         status, text = self.encode([intro, book], "__chapmix.taf", chapters=[0, 1], splits=["1:8"])
         self.assertEqual(status, 200, text)
         self.assert_tracks("__chapmix.taf", [0, 3, 6, 9, 11])
+
+    def test_tracks_of_a_taf_are_its_chapters(self):
+        book = self.put("__chaptafsrc.mp3", mp3_with_chapters(12, [0, 4, 8.5]))
+        status, text = self.encode([book], "__chaptafsrc.taf", chapters=[0])
+        self.assertEqual(status, 200, text)
+        self.assert_tracks("__chaptafsrc.taf", [0, 4, 8])
+
+        # ffprobe cannot read a TAF, its tracks are read from the file itself. They stay where they are,
+        # also when the result is encoded again and again: a start a block early each time would show.
+        tracks = self.track_seconds("__chaptafsrc.taf")
+        source = "__chaptafsrc.taf"
+        for generation in range(1, 5):
+            target = f"__chaptafkept{generation}.taf"
+            status, text = self.encode([source], target, chapters=[0])
+            self.assertEqual(status, 200, text)
+            self.assertEqual(self.track_seconds(target), tracks, f"generation {generation}")
+            source = target
+
+        status, text = self.encode(["__chaptafsrc.taf"], "__chaptafone.taf")
+        self.assertEqual(status, 200, text)
+        self.assert_tracks("__chaptafone.taf", [0])
+
+        # behind another source, and a TAF with one track has none inside
+        intro = self.put("__chaptafintro.mp3", mp3_with_chapters(3, [0]))
+        status, text = self.encode([intro, "__chaptafsrc.taf", "__chaptafone.taf"], "__chaptafmix.taf", chapters=[1, 2])
+        self.assertEqual(status, 200, text)
+        self.assert_tracks("__chaptafmix.taf", [0, 3, 7, 11, 15])
 
     def test_invalid_chapters_is_refused(self):
         book = self.put("__chapbad.mp3", mp3_with_chapters(3, [0]))
