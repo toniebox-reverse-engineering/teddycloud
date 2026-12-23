@@ -1,3 +1,5 @@
+#include <time.h>
+
 #include "error_text.h"
 #include "toniesJson.h"
 #include "fs_port.h"
@@ -81,6 +83,8 @@ static bool toniesJsonUpdateRunning = false;
 #define TONIES_JSON_ETAG_MAX 128
 #define TONIES_JSON_UPDATE_POLL_MS 5000
 #define TONIES_JSON_UPDATE_SHUTDOWN_WAIT_MS 30000
+/* Spreads the checks of many instances (e.g. all restarted by the same image update) over 30 minutes. */
+#define TONIES_JSON_UPDATE_JITTER_MS (30 * 60 * 1000)
 
 typedef struct
 {
@@ -277,6 +281,8 @@ static void tonies_updateTask(void *arg)
 {
     (void)arg;
     systime_t last = osGetSystemTime();
+    uint32_t seed = (uint32_t)time(NULL) ^ (uint32_t)last;
+    systime_t jitter = (seed * 2654435761u) % TONIES_JSON_UPDATE_JITTER_MS;
     while (true)
     {
         osDelayTask(TONIES_JSON_UPDATE_POLL_MS);
@@ -291,12 +297,13 @@ static void tonies_updateTask(void *arg)
             continue;
         }
         /* systime_t is milliseconds in 32 bits; the unsigned difference is
-           right across its wrap-around every 49 days, and 168 hours fit. */
-        if (osGetSystemTime() - last < (systime_t)hours * 60 * 60 * 1000)
+           right across its wrap-around every 49 days, and 168 hours plus the jitter fit. */
+        if (osGetSystemTime() - last < (systime_t)hours * 60 * 60 * 1000 + jitter)
         {
             continue;
         }
         last = osGetSystemTime();
+        jitter = (++seed * 2654435761u) % TONIES_JSON_UPDATE_JITTER_MS;
         tonies_update();
     }
 }
