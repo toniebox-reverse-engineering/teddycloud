@@ -1,0 +1,1637 @@
+openapi: 3.1.0
+info:
+  title: TeddyCloud API
+  version: 1.0.0
+  summary: HTTP API of the TeddyCloud web interface (/api routes).
+  description: |
+    This document describes every route under `/api` that the TeddyCloud server
+    registers in `src/server.c`. It is the basis for tooling such as an MCP server.
+
+    Conventions used throughout:
+
+    - Routes are matched by prefix on the server. A route such as `/api/trigger`
+      accepts `/api/triggerExit`, so each trigger action is listed as its own path.
+    - Query parameters are read from the URL. Form fields (`application/x-www-form-urlencoded`)
+      are read from the request body for the routes marked as such.
+    - Many file routes answer HTTP 200 with a plain-text body. The body is `OK` on
+      success; otherwise it starts with `Error`. Check the body, not only the status.
+    - `overlay` selects a settings overlay (a separate TeddyCloud instance configuration).
+      When omitted the base settings are used.
+    - `special=library` switches a file route to the library directory and
+      `special=custom_img` to the custom picture directory.
+    - Authentication is optional. It is enforced only when web login protection is
+      enabled. Then a request needs a bearer token (`Authorization: Bearer <token>`) or
+      the `tc_web_session` cookie that `POST /api/auth/login` sets. Routes marked
+      `security: []` are reachable without login.
+    - The `/cache/`, `/content/` and `/v1`, `/v2`, `/v3` routes are not part of this document.
+    - The server serves this document itself at `/api/openapi.json`, as JSON, with the same content as the `openapi.json` file in the repository.
+  contact:
+    name: TeddyCloud project
+    url: https://github.com/toniebox-reverse-engineering/teddycloud
+  license:
+    name: GPL-2.0
+    url: https://github.com/toniebox-reverse-engineering/teddycloud/blob/develop/LICENSE
+servers:
+  - url: "{scheme}://{host}"
+    description: TeddyCloud server
+    variables:
+      scheme:
+        default: http
+        enum: [http, https]
+      host:
+        default: 127.0.0.1:80
+        description: Host and port of the TeddyCloud web interface.
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+tags:
+  - name: Auth
+    description: Web login, sessions and login users.
+  - name: Files
+    description: Content directory listing, upload, move and delete.
+  - name: Tonies
+    description: Tonies database (tonies.json) and custom tonies.
+  - name: Tags
+    description: Tag (RFID) lookup and assignment.
+  - name: Boxes
+    description: Toniebox devices and their metadata.
+  - name: Settings
+    description: Server settings, with optional overlays.
+  - name: Certificates
+    description: Server and box certificates.
+  - name: Firmware
+    description: ESP32 firmware helpers.
+  - name: System
+    description: Statistics, cache, plugins and server triggers.
+  - name: Events
+    description: Server-sent events from the box.
+paths:
+  /api/auth/status:
+    get:
+      tags: [Auth]
+      operationId: getAuthStatus
+      summary: Read the web login state
+      description: Reports whether login protection is on and whether the caller is logged in. Does not require login.
+      security: []
+      responses:
+        "200":
+          description: Login state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Log in with a username and password
+      description: |
+        On success the response carries a bearer token and sets the `tc_web_session` cookie.
+        Repeated failures from one client IP are rate limited.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200":
+          description: Logged in.
+          headers:
+            Set-Cookie:
+              description: Session cookie `tc_web_session`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "401":
+          $ref: "#/components/responses/ApiError"
+        "429":
+          $ref: "#/components/responses/ApiError"
+  /api/auth/logout:
+    get:
+      tags: [Auth]
+      operationId: logout
+      summary: End the current session
+      description: Ends the session of the bearer token or cookie and clears the cookie.
+      security: []
+      responses:
+        "200":
+          description: Session ended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ok"
+  /api/auth/refresh-token:
+    post:
+      tags: [Auth]
+      operationId: refreshAuthToken
+      summary: Check that the current session is still valid
+      description: Returns the user name of the current session. The route is public, but the handler requires a valid session.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Session is valid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshResponse"
+        "401":
+          $ref: "#/components/responses/ApiError"
+  /api/auth/users/get:
+    get:
+      tags: [Auth]
+      operationId: listAuthUsers
+      summary: List login users
+      responses:
+        "200":
+          description: Login users and the login state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthUsers"
+  /api/auth/users/create:
+    post:
+      tags: [Auth]
+      operationId: createAuthUser
+      summary: Create a login user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200":
+          description: User created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedUser"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "409":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+  /api/auth/users/delete:
+    post:
+      tags: [Auth]
+      operationId: deleteAuthUser
+      summary: Delete a login user
+      description: Deleting the last user turns login protection off.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UsernameRequest"
+      responses:
+        "200":
+          description: User deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeletedUser"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+  /api/auth/users/updatePassword:
+    post:
+      tags: [Auth]
+      operationId: updateAuthUserPassword
+      summary: Change a login user's password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200":
+          description: Password changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ok"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+  /api/auth/enabled:
+    post:
+      tags: [Auth]
+      operationId: setAuthEnabled
+      summary: Turn login protection on or off
+      description: Turning it on needs at least one login user. Not possible when the environment variable TEDDYCLOUD_WEB_AUTH_DISABLE is set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        "200":
+          description: Login protection state updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthEnabled"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+  /api/plugins/get:
+    get:
+      tags: [System]
+      operationId: listPlugins
+      summary: List installed plugins
+      description: Returns the folder names of the plugins directory.
+      responses:
+        "200":
+          description: Plugin folder names.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+  /api/fileIndex:
+    get:
+      tags: [Files]
+      operationId: listFiles
+      summary: List a content directory (v1 format)
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+        - name: path
+          in: query
+          required: true
+          description: Directory to list, relative to the content root.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Directory entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileIndexV1"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/fileIndexV2:
+    get:
+      tags: [Files]
+      operationId: listFilesV2
+      summary: List a content directory with tag and listened data
+      description: Like `listFiles`, plus TAF header data, listened state and hide flags.
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+        - name: path
+          in: query
+          required: true
+          description: Directory to list, relative to the content root.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Directory entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileIndexV2"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/fileSetListened:
+    post:
+      tags: [Files]
+      operationId: setFileListened
+      summary: Mark a file as listened or not listened
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+        - name: path
+          in: query
+          required: true
+          description: File path relative to the content root.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [listened]
+              properties:
+                listened:
+                  type: string
+                  enum: ["true", "false"]
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/fileUpload:
+    post:
+      tags: [Files]
+      operationId: uploadFile
+      summary: Upload a file into a content directory
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+        - name: path
+          in: query
+          required: true
+          description: Target directory, relative to the content root.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: The file to store. The file name of the part is used.
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/fileDelete:
+    post:
+      tags: [Files]
+      operationId: deleteFile
+      summary: Delete a file
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+      requestBody:
+        required: true
+        description: File path relative to the content root, as plain text.
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/fileMove:
+    post:
+      tags: [Files]
+      operationId: moveFile
+      summary: Move or rename a file
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [source, target]
+              properties:
+                source:
+                  type: string
+                  description: Current path relative to the content root.
+                target:
+                  type: string
+                  description: New path relative to the content root.
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/dirCreate:
+    post:
+      tags: [Files]
+      operationId: createDirectory
+      summary: Create a directory
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+      requestBody:
+        required: true
+        description: Directory path relative to the content root, as plain text.
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/dirDelete:
+    post:
+      tags: [Files]
+      operationId: deleteDirectory
+      summary: Delete a directory
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+      requestBody:
+        required: true
+        description: Directory path relative to the content root, as plain text.
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/fileEncode:
+    post:
+      tags: [Files]
+      operationId: encodeFiles
+      summary: Encode source audio files into a target file
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [target, source]
+              properties:
+                target:
+                  type: string
+                  description: Target path relative to the content root.
+                source:
+                  type: array
+                  description: Source paths. Send the field once per source file.
+                  items:
+                    type: string
+                  minItems: 1
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/pcmUpload:
+    post:
+      tags: [Files]
+      operationId: uploadPcm
+      summary: Upload PCM audio and encode it into a Tonie audio file
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - name: path
+          in: query
+          required: true
+          description: Target directory, relative to the content root.
+          schema:
+            type: string
+        - name: name
+          in: query
+          description: Name of the new file.
+          schema:
+            type: string
+        - name: uid
+          in: query
+          description: Tag UID used to name the output.
+          schema:
+            type: string
+        - name: audioId
+          in: query
+          description: Audio ID written to the file header.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/tafUpload:
+    post:
+      tags: [Files]
+      operationId: uploadTaf
+      summary: Upload a Tonie audio file (TAF)
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - name: path
+          in: query
+          required: true
+          description: Target directory, relative to the content root.
+          schema:
+            type: string
+        - name: name
+          in: query
+          description: File name to store. Defaults to `unnamed.taf`.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/migrateContent2Lib:
+    post:
+      tags: [Files]
+      operationId: migrateContentToLibrary
+      summary: Move a tag's content into the library
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [ruid]
+              properties:
+                ruid:
+                  type: string
+                  description: 16-character tag ID.
+                  minLength: 16
+                  maxLength: 16
+                libroot:
+                  type: string
+                  description: Library root relative to the content root.
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/getFile/ca.der:
+    get:
+      tags: [Certificates]
+      operationId: getCaCertificate
+      summary: Download the CA certificate (DER)
+      description: The server answers this path with the CA certificate file from its base directory.
+      responses:
+        "200":
+          description: DER-encoded CA certificate.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/getFile/c2.der:
+    get:
+      tags: [Certificates]
+      operationId: getCaCertificateAlias
+      summary: Download the CA certificate under the c2.der name
+      description: Same handler and response as `getCaCertificate`.
+      responses:
+        "200":
+          description: DER-encoded CA certificate.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/uploadCert:
+    post:
+      tags: [Certificates]
+      operationId: uploadCertificate
+      summary: Upload a certificate file
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: The certificate. The file name of the part decides where it is stored.
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/esp32/extractCerts:
+    post:
+      tags: [Firmware]
+      operationId: extractEsp32Certificates
+      summary: Extract certificates from an uploaded ESP32 firmware
+      parameters:
+        - name: filename
+          in: query
+          required: true
+          description: Firmware file name in the firmware store.
+          schema:
+            type: string
+        - name: overwrite
+          in: query
+          description: Replace certificates that already exist.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/esp32/uploadFirmware:
+    post:
+      tags: [Firmware]
+      operationId: uploadEsp32Firmware
+      summary: Upload an ESP32 firmware image
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/esp32/patchFirmware:
+    get:
+      tags: [Firmware]
+      operationId: patchEsp32Firmware
+      summary: Patch a stored ESP32 firmware and download it
+      description: Rewrites the server host, port and Wi-Fi credentials inside the firmware image and returns the patched file.
+      parameters:
+        - name: filename
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: hostname
+          in: query
+          description: New TeddyCloud host name.
+          schema:
+            type: string
+        - name: hostname_old
+          in: query
+          description: Host name to replace in the firmware.
+          schema:
+            type: string
+        - name: port
+          in: query
+          schema:
+            type: string
+        - name: wifi_ssid
+          in: query
+          schema:
+            type: string
+        - name: wifi_pass
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Patched firmware image.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/toniesJson:
+    get:
+      tags: [Tonies]
+      operationId: getToniesJson
+      summary: Download the tonies database
+      description: Returns the stored tonies.json file unchanged.
+      responses:
+        "200":
+          description: Contents of tonies.json.
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/toniesJsonSearch:
+    get:
+      tags: [Tonies]
+      operationId: searchToniesJson
+      summary: Search the tonies database
+      description: Filters by model, series and episode. Empty filters match everything.
+      parameters:
+        - name: searchModel
+          in: query
+          schema:
+            type: string
+        - name: searchSeries
+          in: query
+          schema:
+            type: string
+        - name: searchEpisode
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Matching entries.
+          content:
+            text/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ToniesJsonEntry"
+  /api/toniesJsonUpdate:
+    get:
+      tags: [Tonies]
+      operationId: updateToniesJson
+      summary: Download the latest tonies database from the cloud
+      responses:
+        "200":
+          $ref: "#/components/responses/TextResult"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/toniesJsonReload:
+    get:
+      tags: [Tonies]
+      operationId: reloadToniesJson
+      summary: Reload the tonies database from disk
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+  /api/toniesCustomJson:
+    get:
+      tags: [Tonies]
+      operationId: listCustomTonies
+      summary: List custom tonies
+      responses:
+        "200":
+          description: All custom tonie entries.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CustomTonie"
+  /api/toniesCustomJsonUpsert:
+    post:
+      tags: [Tonies]
+      operationId: upsertCustomTonies
+      summary: Add or update custom tonies by model
+      description: Accepts one object or an array of objects. Each object needs a `model`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/CustomTonie"
+                - type: array
+                  items:
+                    $ref: "#/components/schemas/CustomTonie"
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+        "400":
+          $ref: "#/components/responses/TextError"
+        "500":
+          $ref: "#/components/responses/TextError"
+  /api/toniesCustomJsonDelete:
+    post:
+      tags: [Tonies]
+      operationId: deleteCustomTonies
+      summary: Delete custom tonies by model
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [models]
+              properties:
+                models:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+        "400":
+          $ref: "#/components/responses/TextError"
+        "500":
+          $ref: "#/components/responses/TextError"
+  /api/toniesCustomJsonRename:
+    post:
+      tags: [Tonies]
+      operationId: renameCustomTonie
+      summary: Rename a custom tonie's model
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromModel, toModel]
+              properties:
+                fromModel:
+                  type: string
+                toModel:
+                  type: string
+                updateContentJson:
+                  type: boolean
+                  description: Also update the model in content JSON files that use the old model.
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+        "400":
+          $ref: "#/components/responses/TextError"
+        "404":
+          $ref: "#/components/responses/TextError"
+        "500":
+          $ref: "#/components/responses/TextError"
+  /api/tonieboxesJson:
+    get:
+      tags: [Boxes]
+      operationId: listToniesboxesJson
+      summary: List the tonieboxes database entries
+      responses:
+        "200":
+          description: Tonieboxes database entries.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Toniebox"
+        "default":
+          $ref: "#/components/responses/TextError"
+  /api/tonieboxesCustomJson:
+    get:
+      tags: [Boxes]
+      operationId: getToniesboxesCustomJson
+      summary: Download the custom tonieboxes file
+      responses:
+        "200":
+          description: Contents of the custom tonieboxes file.
+          content:
+            application/json:
+              schema:
+                type: object
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/getBoxes:
+    get:
+      tags: [Boxes]
+      operationId: listBoxes
+      summary: List Toniebox devices seen by the server
+      responses:
+        "200":
+          description: Boxes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BoxList"
+  /api/getTagIndex:
+    get:
+      tags: [Tags]
+      operationId: listTags
+      summary: List all known tags
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+      responses:
+        "200":
+          description: Known tags.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagIndex"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/getTagInfo:
+    get:
+      tags: [Tags]
+      operationId: getTagInfo
+      summary: Read one tag's details
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - $ref: "#/components/parameters/Special"
+        - $ref: "#/components/parameters/Ruid"
+      responses:
+        "200":
+          description: Tag details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagInfoResponse"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/assignUnknown:
+    post:
+      tags: [Tags]
+      operationId: assignUnknownTag
+      summary: Assign the next unknown tag to a path
+      description: The next tag that has no content is stored under the given path.
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - name: path
+          in: query
+          required: true
+          description: Content path to assign to the next unknown tag.
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/settings/getIndex:
+    get:
+      tags: [Settings]
+      operationId: listSettings
+      summary: List all settings with type, value and limits
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - name: internal
+          in: query
+          description: Include internal settings when `true`.
+          schema:
+            type: string
+            enum: ["true", "false"]
+        - name: nolevel
+          in: query
+          description: Include settings without a level when `true`.
+          schema:
+            type: string
+            enum: ["true", "false"]
+      responses:
+        "200":
+          description: Settings index.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SettingsIndex"
+  /api/settings/get/{name}:
+    get:
+      tags: [Settings]
+      operationId: getSetting
+      summary: Read one setting value
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - name: name
+          in: path
+          required: true
+          description: Setting name, for example `core.port`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The setting value as text.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/settings/set/{name}:
+    post:
+      tags: [Settings]
+      operationId: setSetting
+      summary: Set one setting value
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - name: name
+          in: path
+          required: true
+          description: Setting name.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        description: The new value as plain text.
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Body is `OK` when the value was accepted, `ERROR` otherwise.
+          content:
+            text/plain:
+              schema:
+                type: string
+                enum: [OK, ERROR]
+  /api/settings/reset/{name}:
+    post:
+      tags: [Settings]
+      operationId: resetSetting
+      summary: Reset one setting to its default
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Body is `OK` when the setting was reset, `ERROR` otherwise.
+          content:
+            text/plain:
+              schema:
+                type: string
+                enum: [OK, ERROR]
+  /api/settings/removeOverlay:
+    post:
+      tags: [Settings]
+      operationId: removeOverlay
+      summary: Delete a settings overlay
+      parameters:
+        - $ref: "#/components/parameters/Overlay"
+      responses:
+        "200":
+          $ref: "#/components/responses/TextOk"
+        "default":
+          $ref: "#/components/responses/ApiError"
+  /api/stats:
+    get:
+      tags: [System]
+      operationId: getStats
+      summary: Read server statistics
+      responses:
+        "200":
+          description: Statistics.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+  /api/cacheStats:
+    get:
+      tags: [System]
+      operationId: getCacheStats
+      summary: Read cache usage
+      responses:
+        "200":
+          description: Cache usage.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CacheStats"
+  /api/cacheFlush:
+    post:
+      tags: [System]
+      operationId: flushCache
+      summary: Delete cached files
+      responses:
+        "200":
+          description: Number of deleted files.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CacheFlushResult"
+  /api/triggerExit:
+    get:
+      tags: [System]
+      operationId: triggerExit
+      summary: Stop the server
+      description: Sets the exit flag. The process then ends with the user-quit return code.
+      responses:
+        "200":
+          $ref: "#/components/responses/TriggerResult"
+  /api/triggerRestart:
+    get:
+      tags: [System]
+      operationId: triggerRestart
+      summary: Restart the server
+      description: Sets the exit flag. The process then ends with the user-restart return code.
+      responses:
+        "200":
+          $ref: "#/components/responses/TriggerResult"
+  /api/triggerReloadConfig:
+    get:
+      tags: [System]
+      operationId: triggerReloadConfig
+      summary: Reload the configuration file
+      responses:
+        "200":
+          $ref: "#/components/responses/TriggerResult"
+  /api/triggerWriteConfig:
+    get:
+      tags: [System]
+      operationId: triggerWriteConfig
+      summary: Write the current configuration to disk
+      responses:
+        "200":
+          $ref: "#/components/responses/TriggerResult"
+  /api/sse:
+    get:
+      tags: [Events]
+      operationId: subscribeEvents
+      summary: Subscribe to server-sent events
+      description: |
+        Opens a `text/event-stream`. Each event has an `event` name and a JSON `data` line
+        with `type` set to the event name. A `keep-alive` event is sent regularly.
+
+        Event names: `knock`, `tilt`, `playback`, `cmd`, `pressed`, `charger`,
+        `ContentAudioId`, `ContentTitle`, `keep-alive`.
+      responses:
+        "200":
+          description: Event stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token returned by `POST /api/auth/login`.
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: tc_web_session
+      description: Session cookie set by `POST /api/auth/login`.
+  parameters:
+    Overlay:
+      name: overlay
+      in: query
+      description: Settings overlay name. Omit for the base settings.
+      schema:
+        type: string
+    Special:
+      name: special
+      in: query
+      description: "`library` uses the library directory, `custom_img` the custom picture directory."
+      schema:
+        type: string
+        enum: [library, custom_img]
+    Ruid:
+      name: ruid
+      in: query
+      required: true
+      description: 16-character hexadecimal tag ID.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 16
+        pattern: "^[0-9a-fA-F]{16}$"
+  responses:
+    TextOk:
+      description: Body is `OK`.
+      content:
+        text/plain:
+          schema:
+            type: string
+            enum: [OK]
+    TextResult:
+      description: Body is `OK` on success. Otherwise the body starts with `Error` and names the failure.
+      content:
+        text/plain:
+          schema:
+            type: string
+    TextError:
+      description: Error with a plain-text message in the body.
+      content:
+        text/plain:
+          schema:
+            type: string
+    ApiError:
+      description: Error with a JSON body. Login routes and protected routes use this shape.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TriggerResult:
+      description: Body is `OK` when the action was started, `FAILED` otherwise.
+      content:
+        text/plain:
+          schema:
+            type: string
+            enum: [OK, FAILED]
+  schemas:
+    Ok:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          const: true
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Machine-readable code, for example `invalid_body`, `unauthorized`, `exists`.
+        message:
+          type: string
+          description: Human-readable message.
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+    UsernameRequest:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+    LoginResponse:
+      type: object
+      required: [ok, username, token]
+      properties:
+        ok:
+          type: boolean
+        username:
+          type: string
+        token:
+          type: string
+          description: Bearer token for the `Authorization` header.
+    RefreshResponse:
+      type: object
+      required: [ok, username]
+      properties:
+        ok:
+          type: boolean
+        username:
+          type: string
+    AuthStatus:
+      type: object
+      required: [enabled, loggedIn, username, envOverride, userCount]
+      properties:
+        enabled:
+          type: boolean
+          description: Login protection is on and at least one user exists.
+        loggedIn:
+          type: boolean
+        username:
+          type: string
+          description: Empty when not logged in.
+        envOverride:
+          type: boolean
+          description: Login protection is disabled by environment variable.
+        userCount:
+          type: integer
+          minimum: 0
+    AuthUsers:
+      type: object
+      required: [users, enabled, envOverride]
+      properties:
+        users:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+        envOverride:
+          type: boolean
+    CreatedUser:
+      type: object
+      required: [ok, username]
+      properties:
+        ok:
+          type: boolean
+        username:
+          type: string
+    DeletedUser:
+      type: object
+      required: [ok, authDisabled]
+      properties:
+        ok:
+          type: boolean
+        authDisabled:
+          type: boolean
+          description: True when the last user was deleted and login protection was turned off.
+    AuthEnabled:
+      type: object
+      required: [ok, enabled]
+      properties:
+        ok:
+          type: boolean
+        enabled:
+          type: boolean
+    FileIndexV1:
+      type: object
+      required: [files]
+      properties:
+        files:
+          type: array
+          items:
+            type: object
+            required: [name, date, size, isDirectory]
+            properties:
+              name:
+                type: string
+              date:
+                type: string
+                description: Modification time as text.
+              size:
+                type: integer
+                minimum: 0
+              isDirectory:
+                type: boolean
+              has_cloud_auth:
+                type: boolean
+              desc:
+                type: string
+    FileIndexV2:
+      type: object
+      required: [files]
+      properties:
+        files:
+          type: array
+          items:
+            type: object
+            required: [name, date, size, isDir]
+            properties:
+              name:
+                type: string
+              date:
+                type: integer
+                description: Modification time as Unix time.
+              size:
+                type: integer
+                minimum: 0
+              isDir:
+                type: boolean
+              listened:
+                type: boolean
+              hide:
+                type: boolean
+              tafHeader:
+                $ref: "#/components/schemas/TafHeader"
+    TafHeader:
+      type: object
+      description: Present for Tonie audio files.
+      properties:
+        audioId:
+          type: integer
+        sha1Hash:
+          type: string
+        size:
+          type: integer
+        valid:
+          type: boolean
+        trackSeconds:
+          type: array
+          items:
+            type: integer
+        lengthSeconds:
+          type: integer
+    CustomTonie:
+      type: object
+      required: [model, series]
+      properties:
+        model:
+          type: string
+          description: Unique key of the entry.
+        series:
+          type: string
+        title:
+          type: string
+        tracks:
+          type: array
+          items:
+            type: string
+        audio_id:
+          type: array
+          description: Numeric audio IDs, stored as strings.
+          items:
+            oneOf:
+              - type: integer
+              - type: string
+        hash:
+          type: array
+          description: SHA-1 hashes, 40 hex characters each. Stored uppercase. Same length as `audio_id`.
+          items:
+            type: string
+            pattern: "^[0-9a-fA-F]{40}$"
+    ToniesJsonEntry:
+      type: object
+      required: [tonieInfo]
+      properties:
+        tonieInfo:
+          type: object
+          properties:
+            model:
+              type: string
+            series:
+              type: string
+            episode:
+              type: string
+            picture:
+              type: string
+            language:
+              type: string
+            tracks:
+              type: array
+              items:
+                type: string
+    Toniebox:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        img_src:
+          type: string
+        crop:
+          type: array
+          items:
+            type: number
+    BoxList:
+      type: object
+      required: [boxes]
+      properties:
+        boxes:
+          type: array
+          items:
+            type: object
+            properties:
+              ID:
+                type: string
+              commonName:
+                type: string
+              boxName:
+                type: string
+              boxModel:
+                type: string
+    TagInfo:
+      type: object
+      properties:
+        ruid:
+          type: string
+          description: 16-character tag ID.
+        uid:
+          type: string
+          description: Physical tag UID.
+        type:
+          type: string
+          enum: [system, tag]
+        valid:
+          type: boolean
+        exists:
+          type: boolean
+        live:
+          type: boolean
+        nocloud:
+          type: boolean
+        hasCloudAuth:
+          type: boolean
+        hide:
+          type: boolean
+        claimed:
+          type: boolean
+        source:
+          type: string
+        trackSeconds:
+          type: array
+          items:
+            type: integer
+        lengthSeconds:
+          type: integer
+        audioUrl:
+          type: string
+        downloadTriggerUrl:
+          type: string
+        sourceInfo:
+          type: object
+          description: Tonie entry for the tag, as in the tonies database.
+    TagInfoResponse:
+      type: object
+      properties:
+        tagInfo:
+          $ref: "#/components/schemas/TagInfo"
+    TagIndex:
+      type: object
+      required: [tags]
+      properties:
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagInfo"
+    Stats:
+      type: object
+      required: [stats]
+      properties:
+        stats:
+          type: array
+          items:
+            type: object
+            properties:
+              ID:
+                type: string
+              description:
+                type: string
+              value:
+                type: number
+    CacheStats:
+      type: object
+      properties:
+        total_entries:
+          type: integer
+        exists_entries:
+          type: integer
+        total_files:
+          type: integer
+        total_size:
+          type: integer
+        memory_used:
+          type: integer
+    CacheFlushResult:
+      type: object
+      properties:
+        message:
+          type: string
+        deleted_files:
+          type: integer
+    SettingsIndex:
+      type: object
+      required: [options]
+      properties:
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/Setting"
+    Setting:
+      type: object
+      description: One setting. Numeric and string fields depend on `type`.
+      required: [ID, type, value]
+      properties:
+        ID:
+          type: string
+          description: Setting name, for example `core.port`.
+        shortname:
+          type: string
+        description:
+          type: string
+        label:
+          type: string
+        overlayed:
+          type: boolean
+        internal:
+          type: boolean
+        level:
+          type: integer
+        type:
+          type: string
+          enum: [bool, uint, int, hex, string, float, desc]
+        value:
+          description: Current value; the JSON type follows `type`.
+        valueInit:
+          description: Default value.
+        min:
+          description: Lower limit for numeric types.
+        max:
+          description: Upper limit for numeric types.

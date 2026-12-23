@@ -11,6 +11,8 @@
   or list.
 - [Custom Tonies API](./api/custom-tonies.md) — the `/api/toniesCustomJson*`
   endpoints.
+- [OpenAPI specification](./api/openapi.yaml) — every `/api` route in one
+  OpenAPI 3.1 document; the same document as [JSON](./api/openapi.json).
 
 For end-user setup instructions, see the
 [project documentation site](https://toniebox-reverse-engineering.github.io/docs/tools/teddycloud/)
