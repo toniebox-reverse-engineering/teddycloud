@@ -1,6 +1,6 @@
 """
 /api/getTagIndex tells original tonies from custom tags: both have a cloud auth, but that of a custom tag is
-all zero (#367).
+all zero (#367). Without a known auth of the tag itself the field is missing.
 
     make test_py TESTS=is_original_tonie
 """
@@ -33,5 +33,5 @@ def test_is_original_tonie():
     conn.request("GET", "/api/getTagIndex")
     tags = json.loads(conn.getresponse().read())["tags"]
     conn.close()
-    found = {t["ruid"][6:8]: (t["hasCloudAuth"], t["isOriginalTonie"]) for t in tags if t["ruid"].startswith("0a0b0c2")}
-    assert found == {"20": (True, True), "21": (True, False), "22": (False, False), "23": (False, False)}
+    found = {t["ruid"][6:8]: (t["hasCloudAuth"], t.get("isOriginalTonie")) for t in tags if t["ruid"].startswith("0a0b0c2")}
+    assert found == {"20": (True, True), "21": (True, False), "22": (False, None), "23": (False, None)}

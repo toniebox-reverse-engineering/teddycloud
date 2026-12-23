@@ -38,6 +38,7 @@ When a Toniebox connects, the following HA entities are created automatically.
 | ContentDuration  | sensor          | Length in seconds, 0 if unknown    |
 | ContentPicture   | image           | Cover image of current content     |
 | LastSeen         | sensor          | Last box check-in timestamp        |
+| Online           | binary_sensor   | Box has a connection open; off 10 s after the last one closed |
 
 ### Command Entities (bidirectional via freshness check)
 
@@ -170,4 +171,5 @@ TeddyCloud implements a robust MQTT reconnect strategy:
 2. **No pause/resume**: The Toniebox protocol has no command channel for playback control. Playback state is reported read-only via RTNL.
 3. **No mute/unmute**: No protocol field exists for muting. Volume level is controlled exclusively by physical ear presses on the box.
 4. **Stream stop only**: CmdStop stops server-side stream delivery; the box may continue playing already-buffered audio.
-5. **Deferred application**: All setting changes (volume limits, LED, slap) take effect on the box's next freshness check, not immediately.
+5. **Online only counts HTTPS connections**: A TB2 that is only connected to the internal MQTT server is shown as offline.
+6. **Deferred application**: All setting changes (volume limits, LED, slap) take effect on the box's next freshness check, not immediately.

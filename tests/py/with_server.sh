@@ -91,7 +91,8 @@ wait_ready() { # <pid> <timeout_seconds> [any]  (any: every HTTP answer counts, 
 }
 
 start_server() { # <base dir>
-    (cd "$1" && exec $LINEBUF "$BIN" --base_path "$1" --config-set "$PORT_SETTINGS") >"$tmp_log" 2>&1 &
+    # a test can put its own ffmpeg into bin of the sandbox
+    (cd "$1" && export PATH="$1/bin:$PATH" && exec $LINEBUF "$BIN" --base_path "$1" --config-set "$PORT_SETTINGS") >"$tmp_log" 2>&1 &
     srv_pid=$!
 }
 

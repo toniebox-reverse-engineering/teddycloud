@@ -21,7 +21,7 @@ class DeleteMessage(Base):
             with self.subTest(api=api):
                 status, text = request("POST", f"{api}?special=library", "/__delete_me")
                 self.assertEqual(status, 500)
-                self.assertIn("the directory is not empty", text)
+                self.assertIn("Directory not empty", text)
         self.assertTrue((folder / "file.txt").exists())
 
         (folder / "file.txt").unlink()
@@ -33,7 +33,7 @@ class DeleteMessage(Base):
             with self.subTest(api=api):
                 status, text = request("POST", f"{api}?special=library", "/__not_there")
                 self.assertEqual(status, 500)
-                self.assertIn("it does not exist", text)
+                self.assertIn("No such file or directory", text)
 
 
 if __name__ == "__main__":

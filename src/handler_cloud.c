@@ -805,10 +805,16 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
 
         if (stream_ctx->error == NO_ERROR)
         {
-            error_t response_error = httpExtSendResponseStream(connection, streamFileRel, true);
+            /* a short playlist is already encoded and its .tmp moved to the final name */
+            bool_t finished = stream_ctx->quit;
+            if (finished)
+            {
+                streamFileRel = &tonieInfo->json._source_resolved[osStrlen(client_ctx->settings->internal.datadirfull)];
+            }
+            error_t response_error = httpExtSendResponseStream(connection, streamFileRel, !finished);
             if (response_error)
             {
-                TRACE_ERROR(" >> file %s not available or not send, error=%s...\r\n", tonieInfo->contentPath, error2text(response_error));
+                TRACE_ERROR(" >> file %s not available or not send, error=%s...\r\n", streamFileRel, error2text(response_error));
             }
         }
         else

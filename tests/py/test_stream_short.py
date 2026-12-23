@@ -1,14 +1,14 @@
 """
-A stream source of a few seconds is encoded within milliseconds. The request must still be answered,
+A short stream source or playlist is encoded within milliseconds. The request must still be answered,
 not wait forever for an encoder that is already done.
 
     make test_py TESTS=stream_short
 """
 
 import http.client
+import json
 import os
 import sys
-import wave
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -25,6 +25,7 @@ HTTPS_API_PORT = int(os.environ.get("TEDDYCLOUD_HTTPS_API_PORT", "0"))
 pytestmark = pytest.mark.skipif(not SANDBOX or not HTTPS_API_PORT, reason="needs the sandbox from tests/py/with_server.sh")
 
 RUID = "0a0b0c16500304e0"
+LIBRARY = Path(SANDBOX or ".") / "data" / "library"
 
 
 def web(path, body, headers=None):
@@ -54,29 +55,45 @@ def no_buffering():
         web(f"/api/settings/set/{name}", default)
 
 
-def test_short_stream_source_is_sent(box, tmp_path):
-    source = tmp_path / "short.wav"
-    with wave.open(str(source), "wb") as w:
-        w.setparams((2, 2, 48000, 0, "NONE", ""))
-        w.writeframes(os.urandom(48000 * 4))
-    status, text = web(f"/content/json/set/{RUID}", "source=" + quote(str(source)), {"Content-Type": "application/x-www-form-urlencoded"})
+@pytest.fixture
+def instant_ffmpeg():
+    """Done before the server looks for the first time: how long the real one takes depends on the machine."""
+    ffmpeg = Path(SANDBOX) / "bin" / "ffmpeg"
+    ffmpeg.parent.mkdir(exist_ok=True)
+    ffmpeg.write_text("#!/bin/sh\nexec head -c 19200 /dev/zero\n")  # 0.1 s of silence
+    ffmpeg.chmod(0o755)
+    yield
+    ffmpeg.unlink()
+
+
+@pytest.fixture(params=["file", "playlist"])
+def source(request):
+    LIBRARY.mkdir(parents=True, exist_ok=True)
+    (LIBRARY / "__short.wav").write_bytes(b"read by instant_ffmpeg only")
+    (LIBRARY / "__short.tap").write_text(json.dumps({
+        "type": "tap", "audio_id": 0x5F900000, "filepath": "lib://__short_tap.taf", "name": "Short",
+        "files": [{"filepath": "lib://__short.wav", "name": "1"}]}))
+    return {"file": str(LIBRARY / "__short.wav"), "playlist": "lib://__short.tap"}[request.param]
+
+
+def test_short_source_is_sent(box, instant_ffmpeg, source):
+    status, text = web(f"/content/json/set/{RUID}", "source=" + quote(source), {"Content-Type": "application/x-www-form-urlencoded"})
     assert status == 200, text
 
-    # the file is sent, but not the end of the connection: read what has to come only
     sock = box.connect()
-    sock.settimeout(15)
+    sock.settimeout(10)
     try:
         sock.sendall((f"GET /v2/content/{RUID} HTTP/1.1\r\nHost: {box.host}\r\nUser-Agent: {box.user_agent}\r\n"
                       f"Authorization: {profiles.AUTHORIZATION}\r\n\r\n").encode())
-        data = b""
-        while len(data) < 3 * 4096:
+        answer = b""
+        while len(answer) < 4096 + 512:  # the header of the TAF and the start of the audio
             chunk = sock.recv(65536)
-            assert chunk, f"the connection was closed after {len(data)} bytes"
-            data += chunk
+            assert chunk, f"the connection was closed after {len(answer)} bytes: {answer[:100]}"
+            answer += chunk
     except TimeoutError:
-        pytest.fail(f"no answer, got {len(data)} bytes")
+        pytest.fail(f"no answer, got {len(answer)} bytes")
     finally:
         sock.close()
-    head, _, body = data.partition(b"\r\n\r\n")
-    assert head.split(b" ")[1] == b"200"
+    head, _, body = answer.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200"), head
     assert body[4096:4100] == b"OggS"

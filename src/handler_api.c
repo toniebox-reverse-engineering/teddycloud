@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 
 #include "path.h"
 #include "path_ext.h"
@@ -3021,28 +3022,6 @@ error_t handleApiDirectoryCreate(HttpConnection *connection, const char_t *uri, 
     return httpWriteResponseString(connection, message, false);
 }
 
-/* the reason why path was not deleted; the file system functions only tell that it failed */
-static const char *deleteErrorText(const char *path, error_t error)
-{
-    if (!fsDirExists(path))
-    {
-        return fsFileExists(path) ? error2text(error) : "it does not exist";
-    }
-
-    bool empty = true;
-    FsDirEntry entry;
-    FsDir *dir = fsOpenDir(path);
-    while (dir != NULL && empty && fsReadDir(dir, &entry) == NO_ERROR)
-    {
-        empty = !osStrcmp(entry.name, ".") || !osStrcmp(entry.name, "..");
-    }
-    if (dir != NULL)
-    {
-        fsCloseDir(dir);
-    }
-    return empty ? error2text(error) : "the directory is not empty";
-}
-
 error_t handleApiDirectoryDelete(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char overlay[16];
@@ -3080,7 +3059,7 @@ error_t handleApiDirectoryDelete(HttpConnection *connection, const char_t *uri, 
 
     if (err != NO_ERROR)
     {
-        const char *reason = deleteErrorText(pathAbsolute, err);
+        const char *reason = strerror(errno);
         statusCode = 500;
         osSnprintf(message, sizeof(message), "Error deleting directory '%s': %s", path, reason);
         TRACE_ERROR("Error deleting directory '%s' -> '%s': %s\r\n", path, pathAbsolute, reason);
@@ -3130,7 +3109,7 @@ error_t handleApiFileDelete(HttpConnection *connection, const char_t *uri, const
 
     if (err != NO_ERROR)
     {
-        const char *reason = deleteErrorText(pathAbsolute, err);
+        const char *reason = strerror(errno);
         statusCode = 500;
         osSnprintf(message, sizeof(message), "Error deleting '%s': %s", path, reason);
         TRACE_ERROR("Error deleting '%s' -> '%s': %s\r\n", path, pathAbsolute, reason);
@@ -5078,10 +5057,6 @@ bool isHexString(const char *buf, size_t maxLen)
 /* the box read an auth from the tag; the memory of custom tags is empty, their auth is all zero */
 static bool isOriginalTonie(const contentJson_t *json)
 {
-    if (!json->_has_cloud_auth || json->cloud_override)
-    {
-        return false;
-    }
     for (size_t i = 0; i < json->cloud_auth_len; i++)
     {
         if (json->cloud_auth[i] != 0)
@@ -5147,7 +5122,11 @@ error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client
             cJSON_AddBoolToObject(jsonEntry, "live", tafInfo->json.live);
             cJSON_AddBoolToObject(jsonEntry, "nocloud", tafInfo->json.nocloud);
             cJSON_AddBoolToObject(jsonEntry, "hasCloudAuth", tafInfo->json._has_cloud_auth && !tafInfo->json.cloud_override);
-            cJSON_AddBoolToObject(jsonEntry, "isOriginalTonie", isOriginalTonie(&tafInfo->json));
+            /* unknown without the auth of the tag itself */
+            if (tafInfo->json._has_cloud_auth && !tafInfo->json.cloud_override)
+            {
+                cJSON_AddBoolToObject(jsonEntry, "isOriginalTonie", isOriginalTonie(&tafInfo->json));
+            }
             cJSON_AddBoolToObject(jsonEntry, "hide", tafInfo->json.hide);
             cJSON_AddBoolToObject(jsonEntry, "claimed", tafInfo->json.claimed);
             cJSON_AddStringToObject(jsonEntry, "source", tafInfo->json.source);
