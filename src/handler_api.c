@@ -5075,6 +5075,23 @@ bool isHexString(const char *buf, size_t maxLen)
     return isHex;
 }
 
+/* the box read an auth from the tag; the memory of custom tags is empty, their auth is all zero */
+static bool isOriginalTonie(const contentJson_t *json)
+{
+    if (!json->_has_cloud_auth || json->cloud_override)
+    {
+        return false;
+    }
+    for (size_t i = 0; i < json->cloud_auth_len; i++)
+    {
+        if (json->cloud_auth[i] != 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client_ctx_t *client_ctx)
 {
     error_t error = NO_ERROR;
@@ -5130,6 +5147,7 @@ error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client
             cJSON_AddBoolToObject(jsonEntry, "live", tafInfo->json.live);
             cJSON_AddBoolToObject(jsonEntry, "nocloud", tafInfo->json.nocloud);
             cJSON_AddBoolToObject(jsonEntry, "hasCloudAuth", tafInfo->json._has_cloud_auth && !tafInfo->json.cloud_override);
+            cJSON_AddBoolToObject(jsonEntry, "isOriginalTonie", isOriginalTonie(&tafInfo->json));
             cJSON_AddBoolToObject(jsonEntry, "hide", tafInfo->json.hide);
             cJSON_AddBoolToObject(jsonEntry, "claimed", tafInfo->json.claimed);
             cJSON_AddStringToObject(jsonEntry, "source", tafInfo->json.source);
