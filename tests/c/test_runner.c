@@ -35,6 +35,7 @@ static const test_case_t tests[] = {
     {"range_ext", test_range_ext},
     {"os_task_ends_without_its_stack", test_os_task_ends_without_its_stack},
     {"os_task_has_a_big_stack", test_os_task_has_a_big_stack},
+    {"mpi_prime", test_mpi_prime},
 };
 
 int main(void)
