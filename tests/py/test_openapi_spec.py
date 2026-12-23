@@ -45,6 +45,7 @@ GET_ROUTES = [
     ("/api/settings/getIndex", None, 200),
     ("/api/settings/get/core.server.http_port", "/api/settings/get/{name}", 200),
     ("/api/settings/get/core.none", "/api/settings/get/{name}", 404),
+    ("/api/jsonStore/openapi", "/api/jsonStore/{name}", 404),
     ("/api/stats", None, 200),
     ("/api/cacheStats", None, 200),
 ]

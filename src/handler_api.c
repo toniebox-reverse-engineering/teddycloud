@@ -5700,6 +5700,7 @@ error_t handleApiPluginsGet(HttpConnection *connection, const char_t *uri, const
     return httpWriteResponseString(connection, pluginJson, true);
 }
 
+#define API_JSON_STORE_PATH "/api/jsonStore/"
 #define JSON_STORE_DIR "jsonStore"
 #define JSON_STORE_NAME_MAX 64
 
@@ -5802,7 +5803,6 @@ error_t handleApiJsonStoreSet(HttpConnection *connection, const char_t *uri, con
     error_t error = NO_ERROR;
     bool remove = cJSON_IsNull(json);
     char *data = cJSON_PrintUnformatted(json);
-    char *pathTmp = custom_asprintf("%s.tmp", path);
     char *dir = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, JSON_STORE_DIR);
     cJSON_Delete(json);
 
@@ -5821,17 +5821,10 @@ error_t handleApiJsonStoreSet(HttpConnection *connection, const char_t *uri, con
         {
             error = fsCreateDir(dir);
         }
-        FsFile *file = (error == NO_ERROR) ? fsOpenFile(pathTmp, FS_FILE_MODE_WRITE | FS_FILE_MODE_CREATE | FS_FILE_MODE_TRUNC) : NULL;
-        if (file != NULL)
+        if (error == NO_ERROR)
         {
-            error = fsWriteFile(file, data, osStrlen(data));
-            fsCloseFile(file);
             /* the old document stays until the new one is complete */
-            error = (error == NO_ERROR) ? fsMoveFile(pathTmp, path, true) : error;
-        }
-        else
-        {
-            error = ERROR_FILE_OPENING_FAILED;
+            error = fsReplaceFile(path, data, osStrlen(data));
         }
     }
     mutex_unlock(MUTEX_JSON_STORE);
@@ -5841,7 +5834,6 @@ error_t handleApiJsonStoreSet(HttpConnection *connection, const char_t *uri, con
         TRACE_ERROR("Could not save %s, error %s\r\n", path, error2text(error));
     }
     osFreeMem(dir);
-    osFreeMem(pathTmp);
     osFreeMem(path);
     osFreeMem(data);
 

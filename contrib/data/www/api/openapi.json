@@ -2151,6 +2151,97 @@
         "description": "Forgets the box and its settings. Without `overlay`, or for one that does not exist, the connection is closed without an answer."
       }
     },
+    "/api/jsonStore/{name}": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "getJsonDocument",
+        "summary": "Read a JSON document of the web UI or a plugin",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Name of the document. Plugins use `plugin.<name of the plugin>`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document as it was saved.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The name is not allowed."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/TextError",
+            "description": "There is no such document."
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "setJsonDocument",
+        "summary": "Save or delete a JSON document of the web UI or a plugin",
+        "description": "Replaces the whole document. `null` deletes it. The documents are the same for every user of the web UI and not protected from other plugins, so do not save passwords there.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Name of the document. Plugins use `plugin.<name of the plugin>`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Any JSON up to 1 MiB.",
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The name is not allowed or the body is not valid JSON."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError"
+          }
+        }
+      }
+    },
     "/api/stats": {
       "get": {
         "tags": [
