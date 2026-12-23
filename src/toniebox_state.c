@@ -23,6 +23,7 @@ toniebox_state_t *get_toniebox_state_id(uint8_t id)
 
 void tbs_tag_placed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 {
+    client_ctx->state->tag.placed = true;
     client_ctx->state->tag.uid = uid;
     client_ctx->state->tag.valid = valid;
     if (valid)
@@ -41,6 +42,7 @@ void tbs_tag_placed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 
 void tbs_tag_removed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 {
+    client_ctx->state->tag.placed = false;
     client_ctx->state->tag.uid = uid;
     client_ctx->state->tag.valid = valid;
     if (valid)
@@ -82,6 +84,7 @@ void tbs_playback(client_ctx_t *client_ctx, toniebox_state_playback_t playback)
         {
             client_ctx->state->box.stream_ctx.active = false;
         }
+        client_ctx->state->tag.placed = false;
         client_ctx->state->tag.audio_id = 0;
         client_ctx->state->tag.valid = false;
         client_ctx->state->tag.uid = 0;
