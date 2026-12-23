@@ -2098,6 +2098,7 @@
                 "fewerNamesTitle": "Las últimas pistas del archivo no tienen nombre",
                 "moreNamesDescription": "Los nombres adicionales se guardan y se muestran, pero no tienen posición en el archivo. El diálogo de información no puede entonces saltar a pistas individuales.",
                 "moreNamesTitle": "Más nombres que pistas en el archivo ({{tracks}})",
+                "move": "Arrastrar para cambiar el orden",
                 "notInFile": "Nombres adicionales sin pista en el archivo:"
             },
             "unsaved": "{{count}} cambio(s) sin guardar",
@@ -2151,7 +2152,6 @@
             "clearList": "Limpiar lista",
             "encode": "Codificar",
             "encoding": "Codificación",
-            "errorFileProcessing": "No se pudo procesar el archivo de audio: ",
             "filename": "Nombre del archivo",
             "loading": "Cargando...",
             "loadingWasmEncoder": "Cargando el codificador WASM...",
@@ -2159,7 +2159,6 @@
             "navigationTitle": "Codificador de audio",
             "processing": "Procesando...",
             "processingDetails": "Codificando archivos en \"{{file}}\" en progreso...",
-            "processingError": "¡Error al procesar!",
             "removeFile": "Eliminar archivo",
             "saveAs": "Guardar archivo como",
             "serverSideEncoding": "Codificación en el servidor",

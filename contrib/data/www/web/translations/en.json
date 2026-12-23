@@ -2098,6 +2098,7 @@
                 "fewerNamesTitle": "The last tracks of the file have no name",
                 "moreNamesDescription": "The additional names are saved and listed, but have no position in the file. The info dialog then cannot jump to single tracks.",
                 "moreNamesTitle": "More names than tracks in the file ({{tracks}})",
+                "move": "Drag to change the order",
                 "notInFile": "Additional names without a track in the file:"
             },
             "unsaved": "{{count}} unsaved change(s)",
@@ -2151,7 +2152,6 @@
             "clearList": "Clear list",
             "encode": "Encode",
             "encoding": "Encoding",
-            "errorFileProcessing": "Failed to process the audio file: ",
             "filename": "Filename",
             "loading": "Loading...",
             "loadingWasmEncoder": "Loading WASM encoder...",
@@ -2159,7 +2159,6 @@
             "navigationTitle": "Audio Encoder",
             "processing": "Processing...",
             "processingDetails": "Encoding files into \"{{file}}\" in progress...",
-            "processingError": "Error while processing!",
             "removeFile": "Remove file",
             "saveAs": "Save file as",
             "serverSideEncoding": "Server-side encoding",
