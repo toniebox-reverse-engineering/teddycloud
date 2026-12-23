@@ -672,6 +672,15 @@ static void restoreSourceIfNotCached(char ruid[17], const char *previousSource, 
     freeTonieInfo(tonieInfo);
 }
 
+/* The encoder ended with an error and there is no audio, e.g. as the radio station is offline or the file is broken.
+   The file has the TAF header and the block with the opus headers by then. When a source breaks off later, what the
+   box can still play is sent. */
+static bool streamFailed(const stream_ctx_t *stream_ctx, const char *streamFile)
+{
+    uint32_t size = 0;
+    return stream_ctx->error != NO_ERROR && (fsGetFileSize(streamFile, &size) != NO_ERROR || size <= 2 * TONIEFILE_FRAME_SIZE);
+}
+
 error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx, bool_t noPassword, int ruid_begin, cloudapi_t api, bool_t forceCloud)
 {
     char ruid[17];
@@ -749,6 +758,15 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
             ffmpeg_ctx.sweep = false;
 
             osDelayTask(delay);
+        }
+        if (streamFailed(stream_ctx, tonieInfo->json._streamFile))
+        {
+            /* without an answer the box and the player of the web UI would wait for it */
+            TRACE_ERROR(" >> stream %s not available, error=%s...\r\n", tonieInfo->json._source_resolved, error2text(stream_ctx->error));
+            error = ERROR_NOT_FOUND;
+        }
+        else
+        {
             error_t response_error = httpExtSendResponseStream(connection, streamFileRel, true);
             if (response_error)
             {
@@ -797,6 +815,10 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         if (stream_ctx->error == NO_ERROR)
         {
             error_t response_error = httpExtSendResponseStream(connection, streamFileRel, true);
+            if (response_error == ERROR_NOT_FOUND)
+            {
+                error = ERROR_NOT_FOUND; /* the encoder failed meanwhile and deleted the file */
+            }
             if (response_error)
             {
                 TRACE_ERROR(" >> file %s not available or not send, error=%s...\r\n", tonieInfo->contentPath, error2text(response_error));
@@ -805,6 +827,7 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         else
         {
             TRACE_ERROR(" >> TAP stream not available, error=%s...\r\n", error2text(stream_ctx->error));
+            error = ERROR_NOT_FOUND;
         }
 
         stream_ctx->active = false;
