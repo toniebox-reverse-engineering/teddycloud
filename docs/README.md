@@ -11,6 +11,8 @@
   or list.
 - [Custom Tonies API](./api/custom-tonies.md) — the `/api/toniesCustomJson*`
   endpoints.
+- [JSON store API](./api/json-store.md) — `/api/jsonStore/<name>`, where the web
+  UI and plugins can keep their own data.
 
 For end-user setup instructions, see the
 [project documentation site](https://toniebox-reverse-engineering.github.io/docs/tools/teddycloud/)
