@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <errno.h>
 
@@ -2584,7 +2585,10 @@ error_t taf_encode_start(void *in_ctx, const char *name, const char *filename)
     else
     {
         TRACE_INFO("[TAF]   new chapter for %s\r\n", name);
-        toniefile_new_chapter(ctx->taf);
+        if (toniefile_new_chapter(ctx->taf) != NO_ERROR)
+        {
+            TRACE_WARNING("[TAF]   more than %d tracks, %s continues the last track\r\n", TONIEFILE_MAX_TRACKS, name);
+        }
     }
 
     return NO_ERROR;
@@ -2643,6 +2647,69 @@ error_t taf_encode_end(void *in_ctx)
     return NO_ERROR;
 }
 
+/* "<source index>:<seconds>", the seconds with up to three decimals and more than 0. Digits only, like
+   join: no sign, no blanks, no exponent. */
+static bool encode_parse_split(const char *value, size_t source_len, toniefile_cut_t *cut)
+{
+    const char *p = value;
+    uint64_t source = 0;
+    uint64_t seconds = 0;
+    uint64_t millis = 0;
+    size_t digits = 0;
+
+    for (; isdigit((unsigned char)*p); p++, digits++)
+    {
+        source = source * 10 + (uint64_t)(*p - '0');
+        if (digits >= 9)
+        {
+            return false;
+        }
+    }
+    if (digits == 0 || *p != ':' || source >= source_len)
+    {
+        return false;
+    }
+    p++;
+    for (digits = 0; isdigit((unsigned char)*p); p++, digits++)
+    {
+        seconds = seconds * 10 + (uint64_t)(*p - '0');
+        /* 9 digits are more than 30 years, and keep the sample count far from an overflow */
+        if (digits >= 9)
+        {
+            return false;
+        }
+    }
+    if (digits == 0)
+    {
+        return false;
+    }
+    if (*p == '.')
+    {
+        p++;
+        uint64_t scale = 100;
+        for (digits = 0; isdigit((unsigned char)*p); p++, digits++)
+        {
+            if (digits >= 3)
+            {
+                return false;
+            }
+            millis += (uint64_t)(*p - '0') * scale;
+            scale /= 10;
+        }
+        if (digits == 0)
+        {
+            return false;
+        }
+    }
+    if (*p != '\0' || (seconds == 0 && millis == 0))
+    {
+        return false;
+    }
+    cut->source = (size_t)source;
+    cut->sample = seconds * OPUS_SAMPLING_RATE + millis * OPUS_SAMPLING_RATE / 1000;
+    return true;
+}
+
 error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char overlay[16];
@@ -2655,6 +2722,32 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
 
     char_t post_data[POST_BUFFER_SIZE];
     error_t error = parsePostData(connection, post_data, POST_BUFFER_SIZE);
+    if (error == ERROR_BUFFER_OVERFLOW)
+    {
+        /* many long source paths do not fit, say so instead of failing without a reason */
+        char_t too_large[96];
+        osSnprintf(too_large, sizeof(too_large), "Request too large, at most %d bytes of request body\r\n", POST_BUFFER_SIZE - 1);
+        TRACE_ERROR("%s", too_large);
+        /* read the body before answering: closing a socket with unread data sends a
+           TCP reset, and the client may lose the answer. Bounded in size and, checked between reads, in time;
+           beyond that we just close. */
+        size_t body_left = connection->request.byteCount;
+        time_t drain_until = time(NULL) + 10;
+        while (body_left > 0 && body_left <= 1024 * 1024 && time(NULL) < drain_until)
+        {
+            size_t got = 0;
+            size_t chunk = body_left < POST_BUFFER_SIZE ? body_left : POST_BUFFER_SIZE;
+            if (httpReceive(connection, post_data, chunk, &got, 0x00) != NO_ERROR || got == 0)
+            {
+                break;
+            }
+            body_left -= got;
+        }
+        httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(too_large));
+        connection->response.statusCode = 413;
+        connection->response.keepAlive = false; /* the body may be partly unread, do not parse it as the next request */
+        return httpWriteResponseString(connection, too_large, false);
+    }
     if (error != NO_ERROR)
     {
         TRACE_ERROR("parsePostData failed with error %s\r\n", error2text(error));
@@ -2685,16 +2778,15 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
     }
     else
     {
-        /* ~405 KB; keep it off the request-thread stack (ffmpeg_convert takes
-           char[99][PATH_LEN], which a char (*)[PATH_LEN] decays to). */
-        char(*multisource)[PATH_LEN] = osAllocMem(sizeof(char[99][PATH_LEN]));
+        /* ~1 MB with PATH_MAX 4096; keep it off the request-thread stack */
+        char(*multisource)[PATH_LEN] = osAllocMem(sizeof(char[TONIEFILE_MAX_SOURCES][PATH_LEN]));
         if (multisource == NULL)
         {
             osFreeMem(targetAbsolute);
             return ERROR_OUT_OF_MEMORY;
         }
 
-        while (multisource_size < 99 &&
+        while (multisource_size < TONIEFILE_MAX_SOURCES &&
                queryGetMulti(post_data, "source", source, sizeof(source), multisource_size))
         {
             sanitizePath(source, false);
@@ -2725,9 +2817,106 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
             return ERROR_INVALID_REQUEST;
         }
 
-        TRACE_INFO("Encode %" PRIuSIZE " files to %s\r\n", multisource_size, targetAbsolute);
+        /* join=<n> (repeatable): source n continues the track of source n-1 */
+        bool_t join[TONIEFILE_MAX_SOURCES];
+        osMemset(join, 0, sizeof(join));
+        size_t tracks = multisource_size;
+        bool_t refused = false;
+        char join_value[32];
+
+        size_t source_count = queryCount(post_data, "source");
+        size_t join_count = queryCount(post_data, "join");
+        if (source_count > TONIEFILE_MAX_SOURCES)
+        {
+            osSnprintf(message, sizeof(message), "Too many sources, at most %d\r\n", TONIEFILE_MAX_SOURCES);
+            refused = true;
+        }
+        else if (source_count != multisource_size)
+        {
+            /* the loop above stopped at a value that does not fit, do not drop the rest */
+            osSnprintf(message, sizeof(message), "The path of source %" PRIuSIZE " is too long\r\n", multisource_size);
+            refused = true;
+        }
+        for (size_t i = 0; !refused && i < join_count; i++)
+        {
+            if (!queryGetMulti(post_data, "join", join_value, sizeof(join_value), i))
+            {
+                osSnprintf(message, sizeof(message), "Invalid join, the value is too long\r\n");
+                refused = true;
+                break;
+            }
+            char *end = join_value; /* stays here if no digit was parsed, which marks it invalid */
+            /* digits only: strtoul would also take leading blanks and a sign */
+            unsigned long index = isdigit((unsigned char)join_value[0]) ? strtoul(join_value, &end, 10) : 0;
+            if (multisource_size < 2)
+            {
+                osSnprintf(message, sizeof(message), "Joining needs at least two sources\r\n");
+                refused = true;
+            }
+            else if (end == join_value || *end != '\0' || index == 0 || index >= multisource_size)
+            {
+                osSnprintf(message, sizeof(message), "Invalid join '%.31s', must be a source index from 1 to %" PRIuSIZE "\r\n", join_value, multisource_size - 1);
+                refused = true;
+            }
+            else if (!join[index])
+            {
+                join[index] = true;
+                tracks--;
+            }
+        }
+        /* split=<n>:<seconds> (repeatable): a new track starts that many seconds into source n */
+        toniefile_cut_t cuts[TONIEFILE_MAX_TRACKS];
+        size_t cuts_len = 0;
+        size_t split_count = queryCount(post_data, "split");
+        char split_value[48];
+        for (size_t i = 0; !refused && i < split_count; i++)
+        {
+            toniefile_cut_t cut;
+            split_value[0] = '\0';
+            if (!queryGetMulti(post_data, "split", split_value, sizeof(split_value), i) || !encode_parse_split(split_value, multisource_size, &cut))
+            {
+                osSnprintf(message, sizeof(message), "Invalid split '%.47s', must be <source index from 0 to %" PRIuSIZE ">:<seconds, more than 0>\r\n", split_value, multisource_size - 1);
+                refused = true;
+                break;
+            }
+            /* keep them sorted by source and position, the same one counts once */
+            size_t pos = 0;
+            while (pos < cuts_len && (cuts[pos].source < cut.source || (cuts[pos].source == cut.source && cuts[pos].sample < cut.sample)))
+            {
+                pos++;
+            }
+            if (pos < cuts_len && cuts[pos].source == cut.source && cuts[pos].sample == cut.sample)
+            {
+                continue;
+            }
+            tracks++;
+            if (cuts_len >= TONIEFILE_MAX_TRACKS)
+            {
+                /* more splits than tracks a box plays, refused below */
+                continue;
+            }
+            osMemmove(&cuts[pos + 1], &cuts[pos], (cuts_len - pos) * sizeof(cuts[0]));
+            cuts[pos] = cut;
+            cuts_len++;
+        }
+        if (!refused && tracks > TONIEFILE_MAX_TRACKS)
+        {
+            osSnprintf(message, sizeof(message), "%" PRIuSIZE " tracks, a Toniebox plays at most %d. Join sources to combine tracks.\r\n", tracks, TONIEFILE_MAX_TRACKS);
+            refused = true;
+        }
+        if (refused)
+        {
+            TRACE_ERROR("%s", message);
+            osFreeMem(targetAbsolute);
+            osFreeMem(multisource);
+            httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
+            connection->response.statusCode = 400;
+            return httpWriteResponseString(connection, message, false);
+        }
+
+        TRACE_INFO("Encode %" PRIuSIZE " files as %" PRIuSIZE " tracks to %s\r\n", multisource_size, tracks, targetAbsolute);
         size_t current_source = 0;
-        error = ffmpeg_convert(multisource, multisource_size, &current_source, targetAbsolute, 0);
+        error = ffmpeg_convert(multisource, multisource_size, join, cuts, cuts_len, &current_source, targetAbsolute, 0);
         osFreeMem(targetAbsolute);
         osFreeMem(multisource);
         if (error != NO_ERROR)

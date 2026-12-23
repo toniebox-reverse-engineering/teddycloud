@@ -150,6 +150,19 @@ bool queryGetMulti(const char *query, const char *key, char *data, size_t data_l
     }
     return false; // Key not found
 }
+size_t queryCount(const char *query, const char *key)
+{
+    size_t count = 0;
+    size_t key_len = osStrlen(key);
+    for (const char *q = query; (q = strstr(q, key)); q += key_len)
+    {
+        if (q[key_len] == '=')
+        {
+            count++;
+        }
+    }
+    return count;
+}
 
 char_t *ipv4AddrToString(Ipv4Addr ipAddr, char_t *str)
 {
