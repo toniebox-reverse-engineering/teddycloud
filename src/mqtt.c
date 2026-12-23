@@ -60,6 +60,15 @@ mqtt_tx_buffer mqtt_tx_buffers[MQTT_TX_BUFFERS];
    and it owns the topic and payload strings until they are sent. */
 static mqtt_tx_buffer mqtt_tx_sending[MQTT_TX_BUFFERS];
 
+typedef struct mqtt_subscription
+{
+    struct mqtt_subscription *next;
+    char *topic;
+} mqtt_subscription;
+
+/* topics to subscribe to, protected by MUTEX_MQTT_TX_BUFFER as the queue above */
+static mqtt_subscription *mqtt_subscriptions = NULL;
+
 char *mqtt_settingname_clean(const char *str)
 {
     int length = osStrlen(str) + 1;
@@ -297,11 +306,56 @@ bool mqtt_publish(const char *item_topic, const char *content)
     return success;
 }
 
+/**
+ * @brief Queues a topic for mqtt_thread to subscribe to.
+ *
+ * Only mqtt_thread may use the MQTT client: a box that is new gets its topics in its own HTTP thread, and two
+ * threads waiting for an answer of the broker read the same socket at the same time.
+ */
 bool mqtt_subscribe(const char *item_topic)
 {
-    mqttClientSubscribe(&mqtt_context, item_topic, MQTT_QOS_LEVEL_2, NULL);
+    mqtt_subscription *subscription = osAllocMem(sizeof(mqtt_subscription));
+    char *topic = strdup(item_topic);
+    if (subscription == NULL || topic == NULL)
+    {
+        osFreeMem(subscription);
+        osFreeMem(topic);
+        return false;
+    }
+    subscription->topic = topic;
+
+    mutex_lock(MUTEX_MQTT_TX_BUFFER);
+    subscription->next = mqtt_subscriptions;
+    mqtt_subscriptions = subscription;
+    mutex_unlock(MUTEX_MQTT_TX_BUFFER);
 
     return true;
+}
+
+/* Takes the queue over and, if connected, subscribes to its topics. Only for mqtt_thread, and without a lock held:
+   waiting for the broker may run mqttTestPublishCallback, which takes them. */
+static void mqtt_process_subscriptions(bool subscribe)
+{
+    mutex_lock(MUTEX_MQTT_TX_BUFFER);
+    mqtt_subscription *subscription = mqtt_subscriptions;
+    mqtt_subscriptions = NULL;
+    mutex_unlock(MUTEX_MQTT_TX_BUFFER);
+
+    while (subscription != NULL)
+    {
+        mqtt_subscription *next = subscription->next;
+        if (subscribe)
+        {
+            error_t err = mqttClientSubscribe(&mqtt_context, subscription->topic, MQTT_QOS_LEVEL_2, NULL);
+            if (err != NO_ERROR)
+            {
+                TRACE_WARNING("Failed to subscribe to '%s': %s\r\n", subscription->topic, error2text(err));
+            }
+        }
+        osFreeMem(subscription->topic);
+        osFreeMem(subscription);
+        subscription = next;
+    }
 }
 
 /**
@@ -590,6 +644,8 @@ void mqtt_thread(void *arg)
             errors = 0;
             retry_delay_ms = RETRY_DELAY_INIT_MS;
 
+            /* what was queued without a connection is part of the topics below */
+            mqtt_process_subscriptions(false);
             mutex_lock(MUTEX_MQTT_BOX);
             for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
             {
@@ -613,6 +669,11 @@ void mqtt_thread(void *arg)
             mqtt_fail = false;
             retry_delay_ms = RETRY_DELAY_INIT_MS;
             osDelayTask(retry_delay_ms);
+        }
+
+        if (mqttConnected)
+        {
+            mqtt_process_subscriptions(true);
         }
 
         /* process buffered Tx actions. A publish may run mqttTestPublishCallback
