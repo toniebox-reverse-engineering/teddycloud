@@ -133,6 +133,9 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/auth/enabled", SERTY_WEB, &handleApiAuthEnabled},
     /* plugins API */
     {REQ_GET, "/api/plugins/get", SERTY_WEB, &handleApiPluginsGet},
+    /* JSON documents of the web UI and the plugins */
+    {REQ_GET, API_JSON_STORE_PATH, SERTY_WEB, &handleApiJsonStoreGet},
+    {REQ_POST, API_JSON_STORE_PATH, SERTY_WEB, &handleApiJsonStoreSet},
     /* custom API */
     {REQ_POST, "/api/fileDelete", SERTY_WEB, &handleApiFileDelete},
     {REQ_POST, "/api/fileMove", SERTY_WEB, &handleApiFileMove},

@@ -1,5 +1,6 @@
 
 #include "error_text.h"
+#include <ctype.h>
 #include <sys/types.h>
 #include <time.h>
 #include <stdbool.h>
@@ -4358,7 +4359,7 @@ static error_t saveToniesCustomJsonRoot(const char *configDir, cJSON *root, char
     cleanupToniesCustomJsonBackups(configDir, TONIES_CUSTOM_JSON_FILE, getToniesCustomJsonBackupKeepCount());
 
     error_t fileError = NO_ERROR;
-    FsFile *file = fsOpenFile(tmpPath, FS_FILE_MODE_WRITE | FS_FILE_MODE_TRUNC);
+    FsFile *file = fsOpenFile(tmpPath, FS_FILE_MODE_WRITE | FS_FILE_MODE_CREATE | FS_FILE_MODE_TRUNC);
     if (file == NULL)
     {
         fileError = ERROR_FILE_OPENING_FAILED;
@@ -5697,4 +5698,152 @@ error_t handleApiPluginsGet(HttpConnection *connection, const char_t *uri, const
     cJSON_Delete(pluginNames);
     httpPrepareHeader(connection, "application/json; charset=utf-8", osStrlen(pluginJson));
     return httpWriteResponseString(connection, pluginJson, true);
+}
+
+#define JSON_STORE_DIR "jsonStore"
+#define JSON_STORE_NAME_MAX 64
+
+/* File of the document named in the URL, NULL if the name is not allowed. Only letters, digits, '-', '_' and '.'
+   (not as the first one), so a name never leads out of the directory. */
+static char *getJsonStorePath(const char_t *uri)
+{
+    const char *name = &uri[osStrlen(API_JSON_STORE_PATH)];
+    size_t length = osStrlen(name);
+
+    if (length == 0 || length > JSON_STORE_NAME_MAX || name[0] == '.')
+    {
+        return NULL;
+    }
+    for (size_t i = 0; i < length; i++)
+    {
+        if (!isalnum((unsigned char)name[i]) && osStrchr("-_.", name[i]) == NULL)
+        {
+            return NULL;
+        }
+    }
+    return custom_asprintf("%s%c%s%c%s.json", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, JSON_STORE_DIR, PATH_SEPARATOR, name);
+}
+
+error_t handleApiJsonStoreGet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    (void)queryString;
+    (void)client_ctx;
+
+    char *path = getJsonStorePath(uri);
+    if (path == NULL)
+    {
+        return writeApiStatusText(connection, 400, "Invalid name");
+    }
+
+    char *data = NULL;
+    size_t length = 0;
+    uint32_t size = 0;
+    error_t error = NO_ERROR;
+
+    mutex_lock(MUTEX_JSON_STORE);
+    bool exists = fsFileExists(path);
+    if (exists)
+    {
+        FsFile *file = NULL;
+        error = fsGetFileSize(path, &size);
+        if (error == NO_ERROR)
+        {
+            data = osAllocMem(size + 1);
+            file = fsOpenFile(path, FS_FILE_MODE_READ);
+            error = (data != NULL && file != NULL) ? NO_ERROR : ERROR_FAILURE;
+        }
+        while (error == NO_ERROR && length < size)
+        {
+            size_t read = 0;
+            error = fsReadFile(file, data + length, size - length, &read);
+            length += read;
+        }
+        if (file != NULL)
+        {
+            fsCloseFile(file);
+        }
+    }
+    mutex_unlock(MUTEX_JSON_STORE);
+    osFreeMem(path);
+
+    if (!exists)
+    {
+        return writeApiStatusText(connection, 404, "Not found");
+    }
+    if (error != NO_ERROR)
+    {
+        osFreeMem(data);
+        return writeApiStatusText(connection, 500, "Could not read the document");
+    }
+    data[length] = '\0';
+    httpPrepareHeader(connection, "application/json; charset=utf-8", length);
+    return httpWriteResponse(connection, data, length, true);
+}
+
+error_t handleApiJsonStoreSet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    (void)queryString;
+    (void)client_ctx;
+
+    char message[256];
+    cJSON *json = NULL;
+    if (parseJsonRequestBody(connection, &json, message, sizeof(message)) != NO_ERROR)
+    {
+        return writeApiStatusText(connection, 400, message);
+    }
+
+    char *path = getJsonStorePath(uri);
+    if (path == NULL)
+    {
+        cJSON_Delete(json);
+        return writeApiStatusText(connection, 400, "Invalid name");
+    }
+
+    error_t error = NO_ERROR;
+    bool remove = cJSON_IsNull(json);
+    char *data = cJSON_PrintUnformatted(json);
+    char *pathTmp = custom_asprintf("%s.tmp", path);
+    char *dir = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, JSON_STORE_DIR);
+    cJSON_Delete(json);
+
+    mutex_lock(MUTEX_JSON_STORE);
+    if (remove)
+    {
+        error = fsFileExists(path) ? fsDeleteFile(path) : NO_ERROR;
+    }
+    else if (data == NULL)
+    {
+        error = ERROR_OUT_OF_MEMORY;
+    }
+    else
+    {
+        if (!fsDirExists(dir))
+        {
+            error = fsCreateDir(dir);
+        }
+        FsFile *file = (error == NO_ERROR) ? fsOpenFile(pathTmp, FS_FILE_MODE_WRITE | FS_FILE_MODE_CREATE | FS_FILE_MODE_TRUNC) : NULL;
+        if (file != NULL)
+        {
+            error = fsWriteFile(file, data, osStrlen(data));
+            fsCloseFile(file);
+            /* the old document stays until the new one is complete */
+            error = (error == NO_ERROR) ? fsMoveFile(pathTmp, path, true) : error;
+        }
+        else
+        {
+            error = ERROR_FILE_OPENING_FAILED;
+        }
+    }
+    mutex_unlock(MUTEX_JSON_STORE);
+
+    if (error != NO_ERROR)
+    {
+        TRACE_ERROR("Could not save %s, error %s\r\n", path, error2text(error));
+    }
+    osFreeMem(dir);
+    osFreeMem(pathTmp);
+    osFreeMem(path);
+    osFreeMem(data);
+
+    return (error == NO_ERROR) ? writeApiStatusText(connection, 200, "OK") : writeApiStatusText(connection, 500, "Could not save the document");
 }
