@@ -21,3 +21,4 @@ void test_log_lock(void);
 void test_range_ext(void);
 void test_os_task_ends_without_its_stack(void);
 void test_os_task_has_a_big_stack(void);
+void test_mpi_prime(void);
