@@ -333,6 +333,12 @@ error_t resGetData(const char_t *path, const uint8_t **data, size_t *length)
     return NO_ERROR;
 }
 
+/* a client of the box API that gets a 401: it does not change the firmware, hardware or IP of the box it claims to be */
+static bool box_api_refused(HttpConnection *connection, client_ctx_t *client_ctx)
+{
+    return httpExtIsHttps(connection) && connection->private.api_access_only && client_ctx->settings->core.boxCertAuth && !connection->private.authenticated;
+}
+
 error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri, bool is_api_only)
 {
     size_t openRequests = ++openRequestsLast;
@@ -399,7 +405,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
             client_ctx->state = get_toniebox_state_id(client_ctx->settings->internal.overlayNumber);
 
             char *ua = connection->request.userAgent;
-            if (ua != NULL && osStrlen(ua) > 3)
+            if (!box_api_refused(connection, client_ctx) && ua != NULL && osStrlen(ua) > 3)
             {
                 settings_internal_toniebox_firmware_t *firmware_info = &client_ctx->settings->internal.toniebox_firmware;
 
@@ -545,8 +551,11 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
     client_ctx->state->box.name = client_ctx->settings->boxName;
     client_ctx->settingsNoOverlay = client_ctx->settings;
 
-    char *ipStr = ipAddrToString(&connection->socket->remoteIpAddr, NULL);
-    settings_set_string_id("internal.ip", ipStr, client_ctx->settings->internal.overlayNumber);
+    if (!box_api_refused(connection, client_ctx))
+    {
+        char *ipStr = ipAddrToString(&connection->socket->remoteIpAddr, NULL);
+        settings_set_string_id("internal.ip", ipStr, client_ctx->settings->internal.overlayNumber);
+    }
     mutex_unlock(MUTEX_CLIENT_CTX);
 
     connection->response.keepAlive = connection->request.keepAlive;
@@ -556,7 +565,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
         bool handled = false;
 
         bool protectedBoxApi = httpExtIsHttps(connection) && connection->private.api_access_only && client_ctx->settings->core.boxCertAuth;
-        if (protectedBoxApi && !connection->private.authenticated)
+        if (box_api_refused(connection, client_ctx))
         {
             // A public box-API probe must not be able to lock out enrolled boxes.
             error = httpServerUriUnauthorizedCallback(connection, uri);
