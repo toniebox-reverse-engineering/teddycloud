@@ -19,7 +19,16 @@ static void pin_box_cert(settings_t *settings, const char_t *pin)
 {
     TRACE_INFO("Box %s: certificate pinned, SHA256 %s\r\n", settings->commonName, pin);
     settings_set_string_id("toniebox.certPin", pin, settings->internal.overlayNumber);
-    settings_save();
+    if (settings->internal.overlayNumber > 0)
+    {
+        /* only the settings of the boxes: a box does not save what is changed and unsaved in the server's settings */
+        settings_save_overlays();
+    }
+    else
+    {
+        /* no slot was left for this box, so its pin went to the server's settings */
+        settings_save();
+    }
 }
 
 /* Only called for boxes TeddyCloud knows or accepts (core.allowNewBox). The uploaded

@@ -981,10 +981,7 @@ error_t settings_save()
 error_t settings_save_overlays()
 {
     mutex_lock(MUTEX_SETTINGS);
-    /* The server's settings are not written here, so what is changed and unsaved there stays so */
-    bool config_changed = Settings_Overlay[0].internal.config_changed;
     error_t err = settings_save_ovl(true);
-    Settings_Overlay[0].internal.config_changed = config_changed;
     mutex_unlock(MUTEX_SETTINGS);
 
     return err;
@@ -1087,7 +1084,11 @@ static error_t settings_save_ovl(bool overlay)
         return error;
     }
     settings_remember_file_time(overlay);
-    Settings_Overlay[0].internal.config_changed = false;
+    /* Only the settings this file holds are saved now: after writing the boxes, a changed setting of the server is still unsaved */
+    for (uint8_t i = (overlay ? 1 : 0); i < (overlay ? MAX_OVERLAYS : 1); i++)
+    {
+        Settings_Overlay[i].internal.config_changed = false;
+    }
 
     return NO_ERROR;
 }
