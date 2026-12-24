@@ -146,6 +146,29 @@ def test_refused_certificate_does_not_make_the_box_seen(original_box, impostor):
     assert last_connection(original_box) == seen_again, "a connection without a request counted as the box that was there before"
 
 
+def box_setting(box, name):
+    return api("GET", f"/api/settings/get/{name}?overlay={overlay(box)}")[1].strip()
+
+
+def test_refused_certificate_does_not_change_the_settings_of_the_box(original_box, impostor):
+    esp32 = "internal.toniebox_firmware.uaEsp32Firmware"
+    user_agents = original_box.user_agent, impostor.user_agent
+    try:
+        original_box.user_agent = "toniebox-esp32-eu/v5.226.0"
+        assert original_box.request("GET", "/v1/time")[0] == 200
+        assert box_setting(original_box, esp32) == "eu/v5.226.0"
+        version = box_setting(original_box, "boxVersion")
+
+        # the firmware and the hardware of the box are taken from the user agent
+        for user_agent in ("toniebox-esp32-eu/v0.0.1", "TB/1700000000 SP/1 HW/1200000"):
+            impostor.user_agent = user_agent
+            assert impostor.request("GET", "/v1/time")[0] == 401
+            assert box_setting(original_box, esp32) == "eu/v5.226.0", "a refused client changed the firmware of the box"
+            assert box_setting(original_box, "boxVersion") == version, "a refused client changed the hardware of the box"
+    finally:
+        original_box.user_agent, impostor.user_agent = user_agents
+
+
 def test_box_with_teddycloud_certificate_is_pinned_too(tmp_path):
     box = Box("deadbeef0014", SANDBOX, BASE.hostname, HTTPS_API_PORT)
     impostor = box_with_own_cert(tmp_path, "deadbeef0014")
