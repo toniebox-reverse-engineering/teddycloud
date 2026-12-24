@@ -67,6 +67,17 @@ class EncodeJoin(Base):
         self.assertEqual(status, 200, text)
         self.assertEqual(len(self.track_seconds("__joindup.taf")), 2)
 
+    def test_longer_parameter_names_are_other_parameters(self):
+        # "xsource" and "rejoin" end like "source" and "join" and were read as them
+        sources = self.put_sources("joinkey", 2)
+        form = "xsource=__missing.wav&target=__joinkey.taf&rejoin=1&" + "&".join("source=" + quote(s) for s in sources)
+        self.library_files.append("__joinkey.taf")
+        status, text = request(
+            "POST", "/api/fileEncode?special=library", form, {"Content-Type": "application/x-www-form-urlencoded"}, timeout=120
+        )
+        self.assertEqual(status, 200, text)
+        self.assertEqual(len(self.track_seconds("__joinkey.taf")), 2)
+
     def test_invalid_join_is_refused(self):
         sources = self.put_sources("joinbad", 2)
         for join in ["0", "2", "x", "1x", "-1", "+1", " 1", "", "1".zfill(40)]:
