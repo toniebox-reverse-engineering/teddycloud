@@ -869,14 +869,12 @@
         },
         "responses": {
           "200": {
-            "description": "Body is `OK` and a line break.",
+            "description": "Body is `OK` and a line break. When fewer tracks were started than asked for, the body starts with `OK, but` and tells how many: a track needs a full block of audio before the next one and before the end.",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string",
-                  "enum": [
-                    "OK\r\n"
-                  ]
+                  "pattern": "^OK(, but .*)?\r\n$"
                 }
               }
             }
