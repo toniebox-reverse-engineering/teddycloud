@@ -2939,7 +2939,6 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
         TRACE_INFO("Encode %" PRIuSIZE " files as %" PRIuSIZE " tracks to %s\r\n", multisource_size, tracks, targetAbsolute);
         size_t current_source = 0;
         error = ffmpeg_convert(multisource, multisource_size, join, cuts, cuts_len, &current_source, targetAbsolute, 0);
-        osFreeMem(targetAbsolute);
         osFreeMem(multisource);
         if (error != NO_ERROR)
         {
@@ -2950,7 +2949,26 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
         else
         {
             osSnprintf(message, sizeof(message), "OK\r\n");
+            /* a track that was asked for and not started is no error, but the caller should not have to count them */
+            size_t written = tracks;
+            FsFile *taf = fsOpenFile(targetAbsolute, FS_FILE_MODE_READ);
+            if (taf != NULL)
+            {
+                TonieboxAudioFileHeader *tafHeader = readTafHeader(taf, targetAbsolute);
+                if (tafHeader != NULL)
+                {
+                    written = tafHeader->n_track_page_nums;
+                    toniebox_audio_file_header__free_unpacked(tafHeader, NULL);
+                }
+                fsCloseFile(taf);
+            }
+            if (written < tracks)
+            {
+                TRACE_WARNING("Encoded %" PRIuSIZE " of %" PRIuSIZE " tracks\r\n", written, tracks);
+                osSnprintf(message, sizeof(message), "OK, but only %" PRIuSIZE " of %" PRIuSIZE " tracks were started: a track needs a full block of audio, about a third of a second and more for silence, before the next one and before the end\r\n", written, tracks);
+            }
         }
+        osFreeMem(targetAbsolute);
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));

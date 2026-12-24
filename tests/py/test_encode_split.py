@@ -87,6 +87,14 @@ class EncodeSplit(Base):
         status, text = self.encode_split(sources, "__splitd.taf", ["0:3", "0:60", "1:60"])
         self.assertEqual(status, 200, text)
         self.assert_tracks("__splitd.taf", [0, 3])
+        # the answer tells that fewer tracks were started than asked for
+        self.assertIn("only 2 of 5 tracks", text)
+
+    def test_answer_is_plain_when_every_track_was_started(self):
+        sources = self.put_sources("splith", 2, seconds=6)
+        status, text = self.encode_split(sources, "__splith.taf", ["0:3"])
+        self.assertEqual(status, 200, text)
+        self.assertEqual(text.strip(), "OK")
 
     def test_split_close_to_a_track_start_starts_no_track(self):
         # a track starts at a block of the file (about a third of a second), so two tracks cannot
