@@ -34,6 +34,63 @@ static char *toniesV2_custom_json_path = NULL;
 static char *toniesV2_json_tmp_path = NULL;
 #endif
 
+/* a list of box models in the config directory; NULL if it is missing or broken */
+static cJSON *tonieboxes_readJson(const char *file)
+{
+    char *path = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, file);
+    uint32_t fileSize = 0;
+    fsGetFileSize(path, &fileSize);
+    FsFile *fsFile = fileSize > 0 ? fsOpenFile(path, FS_FILE_MODE_READ) : NULL;
+    osFreeMem(path);
+    if (fsFile == NULL)
+    {
+        return NULL;
+    }
+    cJSON *boxesJson = NULL;
+    char *data = osAllocMem(fileSize);
+    if (data != NULL)
+    {
+        size_t pos = 0;
+        size_t sizeRead;
+        while (pos < fileSize && fsReadFile(fsFile, &data[pos], fileSize - pos, &sizeRead) == NO_ERROR && sizeRead > 0)
+        {
+            pos += sizeRead;
+        }
+        boxesJson = cJSON_ParseWithLengthOpts(data, pos, 0, 0);
+        osFreeMem(data);
+    }
+    fsCloseFile(fsFile);
+    return boxesJson;
+}
+
+char *tonieboxes_picture(const char *model)
+{
+    static const char *const files[] = {TONIEBOX_CUSTOM_JSON_FILE, TONIEBOX_JSON_FILE};
+    char *picture = NULL;
+    if (model == NULL || osStrlen(model) == 0)
+    {
+        return NULL;
+    }
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]) && picture == NULL; i++)
+    {
+        cJSON *boxesJson = tonieboxes_readJson(files[i]);
+        cJSON *boxJson;
+        cJSON_ArrayForEach(boxJson, boxesJson)
+        {
+            cJSON *id = cJSON_GetObjectItemCaseSensitive(boxJson, "id");
+            cJSON *img_src = cJSON_GetObjectItemCaseSensitive(boxJson, "img_src");
+            if (cJSON_IsString(id) && !osStrcmp(id->valuestring, model) && cJSON_IsString(img_src) && osStrlen(img_src->valuestring) > 0)
+            {
+                cache_entry_t *cache = settings_get_bool("tonie_json.cache_images") ? cache_fetch_by_url(img_src->valuestring) : NULL;
+                picture = strdup(cache != NULL ? cache->cached_url : img_src->valuestring);
+                break;
+            }
+        }
+        cJSON_Delete(boxesJson);
+    }
+    return picture;
+}
+
 /* the cache serves an image only after its entry was added; add the box images now, so that
    /cache/ URLs handed out by /api/tonieboxesJson before a restart keep working */
 static void tonieboxes_cacheImages()
@@ -42,26 +99,7 @@ static void tonieboxes_cacheImages()
     {
         return;
     }
-    char *path = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, TONIEBOX_JSON_FILE);
-    size_t fileSize = 0;
-    fsGetFileSize(path, (uint32_t *)(&fileSize));
-    FsFile *fsFile = fsOpenFile(path, FS_FILE_MODE_READ);
-    osFreeMem(path);
-    if (fsFile == NULL)
-    {
-        return;
-    }
-    char *data = osAllocMem(fileSize);
-    size_t pos = 0;
-    size_t sizeRead;
-    while (pos < fileSize && fsReadFile(fsFile, &data[pos], fileSize - pos, &sizeRead) == NO_ERROR && sizeRead > 0)
-    {
-        pos += sizeRead;
-    }
-    fsCloseFile(fsFile);
-    cJSON *boxesJson = cJSON_ParseWithLengthOpts(data, pos, 0, 0);
-    osFreeMem(data);
-
+    cJSON *boxesJson = tonieboxes_readJson(TONIEBOX_JSON_FILE);
     cJSON *boxJson;
     cJSON_ArrayForEach(boxJson, boxesJson)
     {

@@ -1,6 +1,8 @@
 #include "toniebox_state.h"
 #include "settings.h"
 #include "server_helpers.h"
+#include "handler_rtnl.h"
+#include "toniesJson.h"
 
 static toniebox_state_t Box_State_Overlay[MAX_OVERLAYS];
 
@@ -109,9 +111,12 @@ void tbs_playback(client_ctx_t *client_ctx, toniebox_state_playback_t playback)
         mqtt_sendBoxEvent("ContentAudioId", "", client_ctx);
         mqtt_sendBoxEvent("ContentTitle", "", client_ctx);
         mqtt_sendBoxEvent("ContentDuration", "0", client_ctx);
-        char *url = custom_asprintf("%s/img_empty.png", settings_get_string("core.host_url"));
+        /* nothing plays: the box itself, or the empty picture as long as its model is not set */
+        char *picture = tonieboxes_picture(client_ctx->settings->boxModel);
+        char *url = absolute_url(picture != NULL ? picture : "/img_empty.png");
         mqtt_sendBoxEvent("ContentPicture", url, client_ctx);
         osFreeMem(url);
+        osFreeMem(picture);
         break;
     default:
         break;
