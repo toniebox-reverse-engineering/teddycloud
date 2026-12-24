@@ -81,6 +81,17 @@ class EncodeChapters(Base):
         self.assertEqual(status, 200, text)
         self.assert_tracks("__chapnear.taf", [0, 4])
 
+    def test_first_chapter_a_moment_after_the_start_is_the_start(self):
+        # some tools write the first chapter a few milliseconds late: with 98 more it is still 99 tracks
+        late = self.put("__chaplate.mp3", mp3_with_chapters(3, [0.02 + i / 50 for i in range(99)]))
+        status, text = self.encode([late], "__chaplate.taf", chapters=[0])
+        self.assertEqual(status, 200, text)
+        # a first chapter further in is a track of its own, after what comes before it
+        intro = self.put("__chapintro.mp3", mp3_with_chapters(8, [4]))
+        status, text = self.encode([intro], "__chapintro.taf", chapters=[0])
+        self.assertEqual(status, 200, text)
+        self.assert_tracks("__chapintro.taf", [0, 4])
+
     def test_chapters_are_only_used_when_asked_for(self):
         book = self.put("__chapoff.mp3", mp3_with_chapters(8, [0, 4]))
         status, text = self.encode([book], "__chapoff.taf")

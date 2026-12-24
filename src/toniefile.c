@@ -829,11 +829,20 @@ error_t ffmpeg_read_chapters(const char *input_source, uint64_t *samples, size_t
         return ERROR_ABORTED;
     }
     char line[128];
+    bool_t first = true;
     while (fgets(line, sizeof(line), pipe) != NULL)
     {
         uint64_t sample;
-        /* a chapter at the very start is the track the source starts anyway */
-        if (!ffmpeg_parse_seconds(line, &sample) || sample == 0)
+        if (!ffmpeg_parse_seconds(line, &sample))
+        {
+            first = false;
+            continue;
+        }
+        /* A chapter at the very start is the track the source starts anyway. So is the first chapter
+           when it begins a moment later, as some tools write it: it would only count as a track more. */
+        bool_t is_start = sample == 0 || (first && sample < OPUS_SAMPLING_RATE / 2);
+        first = false;
+        if (is_start)
         {
             continue;
         }
