@@ -100,6 +100,21 @@ int urldecode(char *dest, size_t dest_max, const char *src)
     return dest_idx;
 }
 
+/* The next "key=" from q on that is a parameter of its own: at the start of query or after a '&',
+   not the end of a longer name like "uid" in "ruid=". A '?' counts like a '&': the web UI adds
+   "?overlay=" to a path that has a query already. */
+static const char *query_find_key(const char *query, const char *q, const char *key, size_t key_len)
+{
+    for (; (q = strstr(q, key)); q += key_len)
+    {
+        if (q[key_len] == '=' && (q == query || q[-1] == '&' || q[-1] == '?'))
+        {
+            return q;
+        }
+    }
+    return NULL;
+}
+
 bool queryGet(const char *query, const char *key, char *data, size_t data_len)
 {
     return queryGetMulti(query, key, data, data_len, 0);
@@ -108,45 +123,31 @@ bool queryGetMulti(const char *query, const char *key, char *data, size_t data_l
 {
     const char *q = query;
     size_t key_len = osStrlen(key);
-    while ((q = strstr(q, key)))
+    for (; (q = query_find_key(query, q, key, key_len)); q += key_len)
     {
-        if (q[key_len] == '=')
+        if (skip_len > 0)
         {
-            if (skip_len == 0)
-            {
-                // Found the key, let's start copying the value
-                q += key_len + 1;  // Skip past the key and the '='
-                char buffer[1024]; // Temporary buffer for decoding
-                char *b = buffer;
-                while (*q && *q != '&')
-                {
-                    if (b - buffer < sizeof(buffer) - 1)
-                    { // Prevent buffer overflow
-                        *b++ = *q++;
-                    }
-                    else
-                    {
-                        // The value is too long, truncate it
-                        break;
-                    }
-                }
-                *b = '\0';                         // Null-terminate the buffer
-                char decoded[sizeof(buffer)];
-                size_t len = urldecode(decoded, sizeof(decoded), buffer);
-                if ((*q && *q != '&') || len >= data_len)
-                {
-                    TRACE_WARNING("Value of query parameter '%s' is too long\r\n", key);
-                    return false;
-                }
-                osMemcpy(data, decoded, len + 1);
-                return true;
-            }
-            else
-            {
-                skip_len--;
-            }
+            skip_len--;
+            continue;
         }
-        q += key_len; // Skip past the key
+        // Found the key, let's start copying the value
+        q += key_len + 1;  // Skip past the key and the '='
+        char buffer[1024]; // Temporary buffer for decoding
+        char *b = buffer;
+        while (*q && *q != '&' && b - buffer < sizeof(buffer) - 1)
+        {
+            *b++ = *q++;
+        }
+        *b = '\0'; // Null-terminate the buffer
+        char decoded[sizeof(buffer)];
+        size_t len = urldecode(decoded, sizeof(decoded), buffer);
+        if ((*q && *q != '&') || len >= data_len)
+        {
+            TRACE_WARNING("Value of query parameter '%s' is too long\r\n", key);
+            return false;
+        }
+        osMemcpy(data, decoded, len + 1);
+        return true;
     }
     return false; // Key not found
 }
@@ -154,12 +155,9 @@ size_t queryCount(const char *query, const char *key)
 {
     size_t count = 0;
     size_t key_len = osStrlen(key);
-    for (const char *q = query; (q = strstr(q, key)); q += key_len)
+    for (const char *q = query; (q = query_find_key(query, q, key, key_len)); q += key_len)
     {
-        if (q[key_len] == '=')
-        {
-            count++;
-        }
+        count++;
     }
     return count;
 }
