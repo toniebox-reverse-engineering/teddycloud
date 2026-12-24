@@ -60,6 +60,16 @@ void cache_stats(cache_stats_t *stats);
 cache_entry_t *cache_add(const char *url);
 
 /**
+ * @brief Gives a custom picture (/custom_img/...) a cache name, without a copy of it.
+ *
+ * MQTT names the picture by it: Home Assistant fetches it without a login, which /custom_img/ needs.
+ *
+ * @param path The path of the picture below the web root.
+ * @return Pointer to the cache entry, or NULL if it is no custom picture.
+ */
+cache_entry_t *cache_add_custom(const char *path);
+
+/**
  * @brief Fetches the file for the given cache entry.
  *
  * @param entry Pointer to the cache entry.

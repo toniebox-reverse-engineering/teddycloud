@@ -694,12 +694,30 @@ bool web_auth_requires_login(void)
     return count > 0;
 }
 
+/* the pictures of the content MQTT reports when no cached picture fits */
+static const char *const mqtt_pictures[] = {
+    "/img_custom.png",
+    "/img_unknown.png",
+    "/img_empty.png",
+    NULL};
+
 bool web_auth_is_public_request(const char_t *uri, const char_t *method)
 {
-    (void)method;
     if (uri == NULL)
     {
         return false;
+    }
+    /* the pictures MQTT names for Home Assistant, which fetches them without a session */
+    if (method != NULL && !osStrcasecmp(method, "GET") && !osStrncmp(uri, "/cache/", 7) && osStrcmp(uri, "/cache/stats.html") != 0)
+    {
+        return true;
+    }
+    for (int i = 0; method != NULL && !osStrcasecmp(method, "GET") && mqtt_pictures[i] != NULL; i++)
+    {
+        if (!osStrcmp(uri, mqtt_pictures[i]))
+        {
+            return true;
+        }
     }
     if (!osStrcmp(uri, "/api/auth/login") || !osStrcmp(uri, "/api/auth/status") || !osStrcmp(uri, "/api/auth/logout") || !osStrcmp(uri, "/api/auth/refresh-token"))
     {
