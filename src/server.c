@@ -536,7 +536,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
                     // persist the hardware in the overlay, so it is known before the box connects again
                     TRACE_INFO("Box version set %d to %d\r\n", client_ctx->settings->boxVersion, boxIC);
                     settings_set_unsigned_id("boxVersion", boxIC, client_ctx->settings->internal.overlayNumber);
-                    settings_save();
+                    settings_save_overlays();
                 }
             }
         }
