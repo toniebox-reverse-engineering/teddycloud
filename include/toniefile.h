@@ -79,6 +79,10 @@ FILE *ffmpeg_decode_audio_start(const char *input_source);
 FILE *ffmpeg_decode_audio_start_skip(const char *input_source, size_t skip_seconds, size_t skip_bytes);
 error_t ffmpeg_decode_audio_end(FILE *ffmpeg_pipe, error_t error);
 error_t ffmpeg_decode_audio(FILE *ffmpeg_pipe, int16_t *buffer, size_t size, size_t *blocks_read);
+/* The starts of the chapters a file carries, in samples (48 kHz), read with ffprobe. The chapters of a TAF are its
+   tracks. A chapter at the very start is left out, and so is the first chapter when it starts less than half a second
+   in (not for a TAF). Up to max are stored, count tells how many there are. */
+error_t ffmpeg_read_chapters(const char *input_source, uint64_t *samples, size_t max, size_t *count);
 /* join may be NULL; join[i] set means source i continues the track of source i - 1 instead of starting a new one.
    cuts may be NULL; they start a new track inside a source and are sorted by source, then by sample. A cut at or
    behind the end of its source starts no track. */

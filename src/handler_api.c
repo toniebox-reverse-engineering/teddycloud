@@ -2732,6 +2732,29 @@ static bool encode_parse_split(const char *value, size_t source_len, toniefile_c
     return true;
 }
 
+/* Keeps the cuts sorted by source and position, the same one counts once. Every new one is a track more,
+   also those that no longer fit: that many tracks are refused anyway. */
+static void encode_add_cut(toniefile_cut_t *cuts, size_t *cuts_len, toniefile_cut_t cut, size_t *tracks)
+{
+    size_t pos = 0;
+    while (pos < *cuts_len && (cuts[pos].source < cut.source || (cuts[pos].source == cut.source && cuts[pos].sample < cut.sample)))
+    {
+        pos++;
+    }
+    if (pos < *cuts_len && cuts[pos].source == cut.source && cuts[pos].sample == cut.sample)
+    {
+        return;
+    }
+    (*tracks)++;
+    if (*cuts_len >= TONIEFILE_MAX_TRACKS)
+    {
+        return;
+    }
+    osMemmove(&cuts[pos + 1], &cuts[pos], (*cuts_len - pos) * sizeof(cuts[0]));
+    cuts[pos] = cut;
+    (*cuts_len)++;
+}
+
 error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char overlay[16];
@@ -2901,25 +2924,52 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
                 refused = true;
                 break;
             }
-            /* keep them sorted by source and position, the same one counts once */
-            size_t pos = 0;
-            while (pos < cuts_len && (cuts[pos].source < cut.source || (cuts[pos].source == cut.source && cuts[pos].sample < cut.sample)))
+            encode_add_cut(cuts, &cuts_len, cut, &tracks);
+        }
+
+        /* chapters=<n> (repeatable): the chapters source n carries become tracks */
+        size_t chapters_count = queryCount(post_data, "chapters");
+        char chapters_value[32];
+        bool_t chapters_read[TONIEFILE_MAX_SOURCES] = {0};
+        for (size_t i = 0; !refused && i < chapters_count; i++)
+        {
+            chapters_value[0] = '\0';
+            bool_t fits = queryGetMulti(post_data, "chapters", chapters_value, sizeof(chapters_value), i);
+            char *end = chapters_value;
+            unsigned long index = (fits && isdigit((unsigned char)chapters_value[0])) ? strtoul(chapters_value, &end, 10) : 0;
+            if (!fits || end == chapters_value || *end != '\0' || index >= multisource_size)
             {
-                pos++;
+                osSnprintf(message, sizeof(message), "Invalid chapters '%.31s', must be a source index from 0 to %" PRIuSIZE "\r\n", chapters_value, multisource_size - 1);
+                refused = true;
+                break;
             }
-            if (pos < cuts_len && cuts[pos].source == cut.source && cuts[pos].sample == cut.sample)
+            if (index < TONIEFILE_MAX_SOURCES)
             {
-                continue;
+                /* a source named twice is read once */
+                if (chapters_read[index])
+                {
+                    continue;
+                }
+                chapters_read[index] = true;
             }
-            tracks++;
-            if (cuts_len >= TONIEFILE_MAX_TRACKS)
+            uint64_t starts[TONIEFILE_MAX_TRACKS];
+            size_t starts_len = 0;
+            if (ffmpeg_read_chapters(multisource[index], starts, TONIEFILE_MAX_TRACKS, &starts_len) != NO_ERROR)
             {
-                /* more splits than tracks a box plays, refused below */
-                continue;
+                osSnprintf(message, sizeof(message), "The chapters of source %lu could not be read\r\n", index);
+                refused = true;
+                break;
             }
-            osMemmove(&cuts[pos + 1], &cuts[pos], (cuts_len - pos) * sizeof(cuts[0]));
-            cuts[pos] = cut;
-            cuts_len++;
+            for (size_t c = 0; c < starts_len && c < TONIEFILE_MAX_TRACKS; c++)
+            {
+                toniefile_cut_t cut = {.source = index, .sample = starts[c]};
+                encode_add_cut(cuts, &cuts_len, cut, &tracks);
+            }
+            if (starts_len > TONIEFILE_MAX_TRACKS)
+            {
+                /* more chapters than were stored, they count as tracks and get the request refused below */
+                tracks += starts_len - TONIEFILE_MAX_TRACKS;
+            }
         }
         if (!refused && tracks > TONIEFILE_MAX_TRACKS)
         {

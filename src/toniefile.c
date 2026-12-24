@@ -1,5 +1,6 @@
 
 
+#include <ctype.h>
 #include "error_text.h"
 #include <sys/types.h>
 #include <time.h>
@@ -661,6 +662,207 @@ FILE *ffmpeg_decode_audio_start_skip(const char *input_source, size_t skip_secon
     return ffmpeg_pipe;
 #else
     return NULL;
+#endif
+}
+
+/* A plain number of seconds like 12.345000 at the start of a line, as samples. Digits only, not strtod:
+   that follows the locale and takes more than a plain number. */
+static bool_t ffmpeg_parse_seconds(const char *p, uint64_t *sample)
+{
+    uint64_t seconds = 0;
+    uint64_t micros = 0;
+    size_t digits = 0;
+    for (; isdigit((unsigned char)*p) && digits < 9; p++, digits++)
+    {
+        seconds = seconds * 10 + (uint64_t)(*p - '0');
+    }
+    if (digits == 0 || isdigit((unsigned char)*p))
+    {
+        return false;
+    }
+    if (*p == '.')
+    {
+        p++;
+        uint64_t scale = 100000;
+        for (; isdigit((unsigned char)*p); p++)
+        {
+            micros += (uint64_t)(*p - '0') * scale;
+            scale /= 10;
+        }
+    }
+    if (*p != '\0' && *p != '\r' && *p != '\n')
+    {
+        return false;
+    }
+    *sample = seconds * OPUS_SAMPLING_RATE + micros * OPUS_SAMPLING_RATE / 1000000;
+    return true;
+}
+
+/* The sample count at the end of the last ogg page that starts in a block of a TAF. A block starts with a page. */
+static bool_t toniefile_block_end_granule(FsFile *file, uint32_t block, uint64_t *granule)
+{
+    uint8_t buffer[TONIEFILE_FRAME_SIZE];
+    size_t length = 0;
+    /* fsSeekFile takes an int */
+    if (block >= INT32_MAX / TONIEFILE_FRAME_SIZE - 1)
+    {
+        return false;
+    }
+    if (fsSeekFile(file, TONIEFILE_FRAME_SIZE + TONIEFILE_FRAME_SIZE * (int_t)block, SEEK_SET) != NO_ERROR || fsReadFile(file, buffer, sizeof(buffer), &length) != NO_ERROR)
+    {
+        return false;
+    }
+    bool_t found = false;
+    size_t pos = 0;
+    while (pos + OGG_HEADER_LENGTH <= length && osMemcmp(&buffer[pos], "OggS", 4) == 0)
+    {
+        size_t segments = buffer[pos + 26];
+        if (pos + OGG_HEADER_LENGTH + segments > length)
+        {
+            break;
+        }
+        size_t body = 0;
+        for (size_t i = 0; i < segments; i++)
+        {
+            body += buffer[pos + OGG_HEADER_LENGTH + i];
+        }
+        uint64_t value = 0;
+        for (size_t i = 0; i < 8; i++)
+        {
+            value |= (uint64_t)buffer[pos + 6 + i] << (8 * i);
+        }
+        /* all bits set: no packet ends on this page */
+        if (value != UINT64_MAX)
+        {
+            *granule = value;
+            found = true;
+        }
+        pos += OGG_HEADER_LENGTH + segments + body;
+    }
+    return found;
+}
+
+/* The starts of the tracks of a TAF as samples of its decoded audio, see ffmpeg_read_chapters */
+static error_t toniefile_read_tracks(const char *input_source, uint64_t *samples, size_t max, size_t *count)
+{
+    /* the header of this very file: getTonieInfo may follow a content json to another one */
+    FsFile *file = fsOpenFile(input_source, FS_FILE_MODE_READ);
+    if (file == NULL)
+    {
+        return ERROR_FILE_OPENING_FAILED;
+    }
+    TonieboxAudioFileHeader *tafHeader = readTafHeader(file, input_source);
+    error_t error = (tafHeader == NULL) ? ERROR_INVALID_FILE : NO_ERROR;
+    /* the first track listed is the start of the file, whatever its block */
+    for (size_t i = 1; error == NO_ERROR && i < tafHeader->n_track_page_nums; i++)
+    {
+        uint32_t block = tafHeader->track_page_nums[i];
+        if (block == 0)
+        {
+            continue;
+        }
+        /* A track starts where the block before it ends. The decoder leaves out the few samples the Opus
+           header tells it to skip, so this is that little behind the start: the encoder is then past the
+           block it has to end, not just short of it, and a TAF keeps its track starts when encoded again. */
+        uint64_t granule = 0;
+        if (!toniefile_block_end_granule(file, block - 1, &granule))
+        {
+            TRACE_ERROR("Track %" PRIuSIZE " of %s starts at block %" PRIu32 ", which cannot be read\r\n", i, input_source, block);
+            error = ERROR_INVALID_FILE;
+            break;
+        }
+        if (granule == 0)
+        {
+            continue;
+        }
+        if (*count < max)
+        {
+            samples[*count] = granule;
+        }
+        (*count)++;
+    }
+    if (tafHeader != NULL)
+    {
+        toniebox_audio_file_header__free_unpacked(tafHeader, NULL);
+    }
+    fsCloseFile(file);
+    if (error != NO_ERROR)
+    {
+        *count = 0;
+        return error;
+    }
+    TRACE_INFO("%" PRIuSIZE " tracks start inside %s\r\n", *count, input_source);
+    return NO_ERROR;
+}
+
+error_t ffmpeg_read_chapters(const char *input_source, uint64_t *samples, size_t max, size_t *count)
+{
+    *count = 0;
+    if (toniefile_is_valid(input_source))
+    {
+        /* ffprobe cannot read a TAF, and its chapters are its tracks */
+        return toniefile_read_tracks(input_source, samples, max, count);
+    }
+#ifdef FFMPEG_DECODING
+    char command[1024];
+    char quoted_source[sizeof(command)];
+    if (!osShellQuote(quoted_source, sizeof(quoted_source), input_source))
+    {
+        TRACE_ERROR("ffprobe source cannot be passed to the shell: %s\r\n", input_source);
+        return ERROR_INVALID_PARAMETER;
+    }
+    /* One line for each chapter with its start in seconds, like 12.345000. The starts are taken as they
+       are: in an MP3 or M4B they match the decoded audio. A file whose audio begins later than its other
+       streams, like a video, would need the start of the audio taken off. */
+    int written = snprintf(command, sizeof(command), "ffprobe -v error -show_entries chapter=start_time -of csv=p=0 -i %s", quoted_source);
+    if (written < 0 || (size_t)written >= sizeof(command))
+    {
+        TRACE_ERROR("ffprobe command too long for source\r\n");
+        return ERROR_INVALID_PARAMETER;
+    }
+    TRACE_INFO("ffprobe command: %s\r\n", command);
+
+    FILE *pipe = osPopen(command, "r");
+    if (pipe == NULL)
+    {
+        TRACE_ERROR("Could not open ffprobe pipe\r\n");
+        return ERROR_ABORTED;
+    }
+    char line[128];
+    bool_t first = true;
+    while (fgets(line, sizeof(line), pipe) != NULL)
+    {
+        uint64_t sample;
+        if (!ffmpeg_parse_seconds(line, &sample))
+        {
+            first = false;
+            continue;
+        }
+        /* A chapter at the very start is the track the source starts anyway. So is the first chapter
+           when it begins a moment later, as some tools write it: it would only count as a track more. */
+        bool_t is_start = sample == 0 || (first && sample < OPUS_SAMPLING_RATE / 2);
+        first = false;
+        if (is_start)
+        {
+            continue;
+        }
+        if (*count < max)
+        {
+            samples[*count] = sample;
+        }
+        (*count)++;
+    }
+    int error_code = osPclose(pipe);
+    if (error_code != 0)
+    {
+        TRACE_ERROR("ffprobe ended with code=%i for %s\r\n", error_code, input_source);
+        *count = 0;
+        return ERROR_ABORTED;
+    }
+    TRACE_INFO("%" PRIuSIZE " chapters start inside %s\r\n", *count, input_source);
+    return NO_ERROR;
+#else
+    return ERROR_NOT_IMPLEMENTED;
 #endif
 }
 
