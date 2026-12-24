@@ -628,6 +628,11 @@ void tonies_readJson(char *source, toniesJson_item_t **retCache, size_t *retCoun
                             cache_fetch_entry(cache);
                         }
                     }
+                    else
+                    {
+                        /* the picture stays as it is, its cache name is for MQTT and works after a restart too */
+                        cache_add_custom(pic_link);
+                    }
                 }
                 item->picture = pic_link;
             }

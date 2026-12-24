@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "cache.h"
 #include "mutex_manager.h"
 #include "handler_sse.h"
 #include "handler_rtnl.h"
@@ -362,7 +363,9 @@ void rtnlEvent(HttpConnection *connection, TonieRtnlRPC *rpc, client_ctx_t *clie
             }
             else
             {
-                char *url = absolute_url(item->picture);
+                /* a custom picture by its cache name, which needs no login */
+                cache_entry_t *cache = settings_get_bool("tonie_json.cache_images") ? cache_add_custom(item->picture) : NULL;
+                char *url = absolute_url(cache != NULL ? cache->cached_url : item->picture);
 
                 sse_sendEvent("ContentTitle", item->title, true);
                 mqtt_sendBoxEvent("ContentTitle", item->title, client_ctx);
