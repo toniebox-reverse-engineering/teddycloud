@@ -363,6 +363,12 @@ error_t fsWriteFile(FsFile *file, void *data, size_t length)
       return ERROR_INVALID_PARAMETER;
    }
 
+   // fwrite reports 0 for nothing to write
+   if (length == 0)
+   {
+      return NO_ERROR;
+   }
+
    size_t written = fwrite(data, length, 1, file);
 
    if (written != 1)

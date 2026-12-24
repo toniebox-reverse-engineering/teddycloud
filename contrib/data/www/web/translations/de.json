@@ -2098,6 +2098,7 @@
                 "fewerNamesTitle": "Die letzten Tracks der Datei haben keinen Namen",
                 "moreNamesDescription": "Die zusätzlichen Namen werden gespeichert und aufgelistet, haben aber keine Position in der Datei. Der Info-Dialog kann dann nicht zu einzelnen Tracks springen.",
                 "moreNamesTitle": "Mehr Namen als Tracks in der Datei ({{tracks}})",
+                "move": "Ziehen, um die Reihenfolge zu ändern",
                 "notInFile": "Zusätzliche Namen ohne Track in der Datei:"
             },
             "unsaved": "{{count}} ungespeicherte Änderung(en)",
@@ -2151,7 +2152,6 @@
             "clearList": "Liste leeren",
             "encode": "Konvertieren",
             "encoding": "Kodierung",
-            "errorFileProcessing": "Fehler bei der Verarbeitung der Audiodatei: ",
             "filename": "Dateiname",
             "loading": "Laden...",
             "loadingWasmEncoder": "WASM-Encoder wird geladen...",
@@ -2159,7 +2159,6 @@
             "navigationTitle": "Audio Encoder",
             "processing": "Verarbeitung läuft...",
             "processingDetails": "Dateien werden in \"{{file}}\" kodiert...",
-            "processingError": "Fehler bei der Verarbeitung!",
             "removeFile": "Datei entfernen",
             "saveAs": "Datei speichern unter",
             "serverSideEncoding": "Encoding auf dem Server",

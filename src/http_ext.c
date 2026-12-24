@@ -152,8 +152,8 @@ error_t httpExtSendResponseStreamUnsafe(HttpConnection *connection, const char_t
    {
       // Retrieve the size of the specified file
       error = fsGetFileSize(connection->buffer, &length);
-      // The specified URI cannot be found?
-      if (error)
+      // The specified URI cannot be found? A directory has a size, too, but cannot be sent
+      if (error || !fsFileExists(connection->buffer))
          return ERROR_NOT_FOUND;
    }
 

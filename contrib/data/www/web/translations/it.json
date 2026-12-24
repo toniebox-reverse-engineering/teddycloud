@@ -2098,6 +2098,7 @@
                 "fewerNamesTitle": "Le ultime tracce del file non hanno un nome",
                 "moreNamesDescription": "I nomi aggiuntivi vengono salvati ed elencati, ma non hanno una posizione nel file. La finestra informativa non può quindi saltare alle singole tracce.",
                 "moreNamesTitle": "Più nomi che tracce nel file ({{tracks}})",
+                "move": "Trascina per cambiare l'ordine",
                 "notInFile": "Nomi aggiuntivi senza traccia nel file:"
             },
             "unsaved": "{{count}} modifica/e non salvata/e",
@@ -2151,7 +2152,6 @@
             "clearList": "Svuota elenco",
             "encode": "Codifica",
             "encoding": "Codifica",
-            "errorFileProcessing": "Impossibile elaborare il file audio: ",
             "filename": "Nome file",
             "loading": "Caricamento...",
             "loadingWasmEncoder": "Caricamento del codificatore WASM...",
@@ -2159,7 +2159,6 @@
             "navigationTitle": "Codificatore audio",
             "processing": "Elaborazione...",
             "processingDetails": "Codifica dei file in \"{{file}}\" in corso...",
-            "processingError": "Errore durante l'elaborazione!",
             "removeFile": "Rimuovi file",
             "saveAs": "Salva file come",
             "serverSideEncoding": "Codifica lato server",

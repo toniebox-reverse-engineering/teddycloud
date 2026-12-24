@@ -2098,6 +2098,7 @@
                 "fewerNamesTitle": "Les dernières pistes du fichier n'ont pas de nom",
                 "moreNamesDescription": "Les noms supplémentaires sont enregistrés et listés, mais n'ont pas de position dans le fichier. La fenêtre d'information ne peut alors pas sauter vers une piste précise.",
                 "moreNamesTitle": "Plus de noms que de pistes dans le fichier ({{tracks}})",
+                "move": "Glisser pour modifier l'ordre",
                 "notInFile": "Noms supplémentaires sans piste dans le fichier :"
             },
             "unsaved": "{{count}} modification(s) non enregistrée(s)",
@@ -2151,7 +2152,6 @@
             "clearList": "Vider la liste",
             "encode": "Encodage",
             "encoding": "Encodage",
-            "errorFileProcessing": "Échec du traitement du fichier audio : ",
             "filename": "Nom du fichier",
             "loading": "Chargement...",
             "loadingWasmEncoder": "Chargement de l'encodeur WASM...",
@@ -2159,7 +2159,6 @@
             "navigationTitle": "Encodeur audio",
             "processing": "Traitement...",
             "processingDetails": "Encodage des fichiers dans \"{{file}}\" en cours...",
-            "processingError": "Erreur lors du traitement !",
             "removeFile": "Supprimer le fichier",
             "saveAs": "Enregistrer le fichier sous",
             "serverSideEncoding": "Encodage côté serveur",
