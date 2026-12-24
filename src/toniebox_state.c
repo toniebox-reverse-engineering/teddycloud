@@ -1,3 +1,8 @@
+#include <ctype.h>
+#include <stdlib.h>
+#include <time.h>
+
+#include "cJSON.h"
 #include "toniebox_state.h"
 #include "settings.h"
 #include "server_helpers.h"
@@ -69,6 +74,53 @@ void tbs_tag_removed(client_ctx_t *client_ctx, uint64_t uid, bool valid)
 
     mqtt_sendBoxEvent(valid ? "TagValid" : "TagInvalid", cuid, client_ctx);
     mqtt_sendBoxEvent(!valid ? "TagValid" : "TagInvalid", "", client_ctx);
+}
+
+/* a placed tag causes a claim and maybe a content request, report them as one event */
+#define TAG_REQUESTED_REPEAT_S 5
+
+void tbs_tag_requested(client_ctx_t *client_ctx, const char *ruid)
+{
+    const char *box_id = client_ctx->state->box.id;
+    if (client_ctx->settingsNoOverlay == get_settings() || box_id == NULL)
+    {
+        /* not a known box, e.g. a request without a client certificate */
+        return;
+    }
+
+    char lower[17];
+    size_t len = 0;
+    for (; ruid[len] != '\0' && len < sizeof(lower) - 1; len++)
+    {
+        if (!isxdigit((unsigned char)ruid[len]))
+        {
+            return;
+        }
+        lower[len] = tolower((unsigned char)ruid[len]);
+    }
+    lower[len] = '\0';
+
+    toniebox_state_tag_t *tag = &client_ctx->state->tag;
+    time_t now = time(NULL);
+    if (osStrcmp(tag->requested_ruid, lower) == 0 && now - tag->requested_time < TAG_REQUESTED_REPEAT_S)
+    {
+        return;
+    }
+    osStrcpy(tag->requested_ruid, lower);
+    tag->requested_time = now;
+
+    cJSON *data = cJSON_CreateObject();
+    cJSON_AddStringToObject(data, "ruid", lower);
+    cJSON_AddStringToObject(data, "box", box_id);
+    char *json = cJSON_PrintUnformatted(data);
+    if (json != NULL)
+    {
+        sse_sendEvent("TagRequested", json, false);
+        free(json);
+    }
+    cJSON_Delete(data);
+
+    mqtt_sendBoxEvent("TagRequested", lower, client_ctx);
 }
 
 void tbs_knock(client_ctx_t *client_ctx, bool forward)

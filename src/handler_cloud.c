@@ -7,6 +7,7 @@
 #include "fs_ext.h"
 
 #include "handler.h"
+#include "toniebox_state.h"
 #include "handler_api.h"
 #include "handler_cloud.h"
 #include "http/http_client.h"
@@ -397,6 +398,7 @@ error_t handleCloudClaim(HttpConnection *connection, const char_t *uri, const ch
     time_format_current(current_time);
     mqtt_sendBoxEvent("LastCloudClaimTime", current_time, client_ctx);
     setLastRuid(ruid, client_ctx->settingsNoOverlay);
+    tbs_tag_requested(client_ctx, ruid);
 
     tonie_info_t *tonieInfo;
     tonieInfo = getTonieInfoFromRuid(ruid, true, client_ctx->settings);
@@ -495,6 +497,11 @@ tonie_info_t *getTonieInfoForRequest(HttpConnection *connection, const char_t *u
     if (!noPassword)
     {
         setLastRuid(ruid, client_ctx->settingsNoOverlay);
+        /* a range request continues a download, the tag may be gone already */
+        if (connection->request.Range.start == 0)
+        {
+            tbs_tag_requested(client_ctx, ruid);
+        }
     }
 
     tonie_info_t *tonieInfo;
