@@ -33,10 +33,10 @@ static const struct
     {"CfwPrev", "Previous Chapter", "%s/CfwPrev/set", "mdi:skip-previous", CFW_CMD_PREV},
 };
 
-/* the overlay number of the box travels as the context pointer */
+/* the context is the ID of the box: its overlay changes when a box before it is deleted */
 static settings_t *ctx_settings(void *ctx)
 {
-    uint8_t overlay = (uint8_t)(uintptr_t)ctx;
+    uint8_t overlay = get_overlay_id(ctx);
     return overlay == 0 ? NULL : get_settings_id(overlay);
 }
 
@@ -98,14 +98,13 @@ static void play_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx, co
     send_command(ctx, CFW_CMD_PLAY, args, sizeof(args));
 }
 
-void cfw_mqtt_add_entities(t_ha_info *ha_info, uint8_t overlay)
+void cfw_mqtt_add_entities(t_ha_info *ha_info, settings_t *settings, char *box_id)
 {
     t_ha_entity entity;
-    if (!cfw_enabled(get_settings_id(overlay)))
+    if (!cfw_enabled(settings))
     {
         return;
     }
-    void *ctx = (void *)(uintptr_t)overlay;
 
     for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
     {
@@ -116,7 +115,7 @@ void cfw_mqtt_add_entities(t_ha_info *ha_info, uint8_t overlay)
         entity.cmd_t = buttons[i].cmd_t;
         entity.ic = buttons[i].ic;
         entity.received = button_rx;
-        entity.received_ctx = ctx;
+        entity.received_ctx = box_id;
         ha_add(ha_info, &entity);
     }
 
@@ -131,7 +130,7 @@ void cfw_mqtt_add_entities(t_ha_info *ha_info, uint8_t overlay)
     entity.mode = "slider";
     entity.ic = "mdi:volume-high";
     entity.received = volume_rx;
-    entity.received_ctx = ctx;
+    entity.received_ctx = box_id;
     ha_add(ha_info, &entity);
 
     osMemset(&entity, 0, sizeof(entity));
@@ -141,7 +140,7 @@ void cfw_mqtt_add_entities(t_ha_info *ha_info, uint8_t overlay)
     entity.cmd_t = "%s/CfwPlay/set";
     entity.ic = "mdi:play-box";
     entity.received = play_rx;
-    entity.received_ctx = ctx;
+    entity.received_ctx = box_id;
     ha_add(ha_info, &entity);
 
     osMemset(&entity, 0, sizeof(entity));

@@ -57,7 +57,7 @@ typedef struct
     char *payload;
 } mqtt_tx_buffer;
 
-/* a round publishes about 330 messages for the server and up to 51 for each box */
+/* a round publishes about 330 messages for the server and up to 54 for each box */
 #define MQTT_TX_BUFFERS 1024
 mqtt_tx_buffer mqtt_tx_buffers[MQTT_TX_BUFFERS];
 /* The queue as taken over by mqtt_thread for sending; only that thread uses it,
@@ -1462,8 +1462,9 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
         entity.transmit = mqtt_box_cmd_slap_dir_tx;
         entity.transmit_ctx = cmd_ctx;
         ha_add(ha_box_instance, &entity);
+
+        cfw_mqtt_add_entities(ha_box_instance, client_ctx->settings, cmd_ctx->unique_id);
     }
-    cfw_mqtt_add_entities(ha_box_instance, client_ctx->settings->internal.overlayNumber);
 
     return NO_ERROR;
 }

@@ -606,6 +606,32 @@ def test_remote_control_through_mqtt(box, box_id, start):
         broker.close()
 
 
+def test_mqtt_command_reaches_its_box_after_another_was_removed(start):
+    # both are known before MQTT starts, the removed one first: its overlay comes before the other's
+    removed, kept = cfw.box("deadbeefcf08"), cfw.box("deadbeefcf09")
+    broker = MqttBroker()
+    try:
+        for b in (removed, kept):
+            assert b.request("GET", "/v1/time")[0] == 200
+        kept_id = box_entry(kept)["id"]
+        set_setting("mqtt.hostname", "127.0.0.1")
+        set_setting("mqtt.port", broker.port)
+        set_setting("mqtt.enabled", True)
+        topic = broker.wait_subscribed(f"/box/{kept_id}/CfwPause/set", timeout=30)
+        assert api("POST", f"/api/settings/removeOverlay?overlay={box_entry(removed)['id']}")[0] == 200
+        with cfw.LogBox(kept, cfw.hello(BUILD, CAPS_ALL, **start.next())) as log:
+            wait_until(lambda: box_entry(kept)["helloValid"])
+            broker.publish(topic, "PRESS")
+            log.wait_for(cfw.command(cfw.CMD_PAUSE))
+    finally:
+        set_setting("mqtt.enabled", False)
+        reset_setting("mqtt.hostname")
+        reset_setting("mqtt.port")
+        broker.close()
+        removed.close()
+        kept.close()
+
+
 def test_mqtt_led_slider_returns_from_an_unused_level(box_id):
     broker = MqttBroker()
     try:
