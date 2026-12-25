@@ -35,6 +35,8 @@ typedef struct
 #include "mutex_manager.h"
 #include "mqtt.h"
 #include "toniebox_state.h"
+#include "cfw.h"
+#include "cfw_mqtt.h"
 
 #define MQTT_BOX_INSTANCES 32
 t_ha_info *mqtt_get_box(client_ctx_t *client_ctx);
@@ -55,7 +57,8 @@ typedef struct
     char *payload;
 } mqtt_tx_buffer;
 
-#define MQTT_TX_BUFFERS 512
+/* a round publishes about 330 messages for the server and up to 54 for each box */
+#define MQTT_TX_BUFFERS 1024
 mqtt_tx_buffer mqtt_tx_buffers[MQTT_TX_BUFFERS];
 /* The queue as taken over by mqtt_thread for sending; only that thread uses it,
    and it owns the topic and payload strings until they are sent. */
@@ -1030,6 +1033,8 @@ void mqtt_box_cmd_vol_hdp_tx(t_ha_info *ha_info, const t_ha_entity *entity, void
     ha_transmit(ha_info, entity, buf);
 }
 
+void mqtt_box_cmd_led_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx);
+
 void mqtt_box_cmd_led_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx, const char *payload)
 {
     mqtt_box_cmd_ctx_t *cmd_ctx = (mqtt_box_cmd_ctx_t *)ctx;
@@ -1040,7 +1045,11 @@ void mqtt_box_cmd_led_rx(t_ha_info *ha_info, const t_ha_entity *entity, void *ct
     uint32_t val = (uint32_t)atoi(payload);
     uint8_t overlay_id = mqtt_box_overlay(cmd_ctx);
     TRACE_INFO("Received led=%" PRIu32 " for overlay %" PRIu8 "\r\n", val, overlay_id);
-    tbs_cmd_set_led(overlay_id, val);
+    if (!tbs_cmd_set_led(overlay_id, val))
+    {
+        /* the slider also stops at the unused levels 3 and 4: move it back */
+        mqtt_box_cmd_led_tx(ha_info, entity, ctx);
+    }
 }
 
 void mqtt_box_cmd_led_tx(t_ha_info *ha_info, const t_ha_entity *entity, void *ctx)
@@ -1419,7 +1428,7 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
         entity.cmd_t = "%s/CmdLed/set";
         entity.stat_t = "%s/CmdLed";
         entity.min = 0;
-        entity.max = 2;
+        entity.max = cfw_led_max(client_ctx->settings);
         entity.mode = "slider";
         entity.ic = "mdi:led-on";
         entity.received = mqtt_box_cmd_led_rx;
@@ -1453,41 +1462,59 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
         entity.transmit = mqtt_box_cmd_slap_dir_tx;
         entity.transmit_ctx = cmd_ctx;
         ha_add(ha_box_instance, &entity);
+
+        cfw_mqtt_add_entities(ha_box_instance, client_ctx->settings, cmd_ctx->unique_id);
     }
 
     return NO_ERROR;
 }
 
-t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
+static t_ha_info *mqtt_find_box_locked(const char *box_id)
 {
-    t_ha_info *ret = NULL;
-
-    const char *box_id = client_ctx->state->box.id;
-
     char *name = custom_asprintf("%s_Box_%s", settings_get_string("mqtt.topic"), box_id);
-
-    mutex_lock(MUTEX_MQTT_BOX);
+    t_ha_info *ret = NULL;
     for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
     {
         if (ha_box_instances[pos].initialized && !osStrcasecmp(name, ha_box_instances[pos].id))
         {
             ret = &ha_box_instances[pos];
-            /* Deleting a box moves the ones after it to other overlays. A request that was
-               already running then still points to the overlay the box had, which may be
-               empty or another box's by now. */
-            const char *common_name = client_ctx->settings->commonName;
-            const char *unique_id = client_ctx->settings->internal.overlayUniqueId;
-            if (client_ctx->settings->internal.overlayNumber > 0 &&
-                common_name && box_id && !osStrcmp(common_name, box_id) &&
-                unique_id && unique_id[0] != '\0')
-            {
-                osSnprintf(mqtt_box_cmd_contexts[pos].unique_id, sizeof(mqtt_box_cmd_contexts[pos].unique_id), "%s", unique_id);
-                mqtt_box_cmd_contexts[pos].stream_overlay_id = client_ctx->settings->internal.overlayNumber;
-            }
             break;
         }
     }
-    if (!ret)
+    osFreeMem(name);
+    return ret;
+}
+
+t_ha_info *mqtt_find_box(const char *box_id)
+{
+    mutex_lock(MUTEX_MQTT_BOX);
+    t_ha_info *ret = mqtt_find_box_locked(box_id);
+    mutex_unlock(MUTEX_MQTT_BOX);
+    return ret;
+}
+
+t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
+{
+    mutex_lock(MUTEX_MQTT_BOX);
+    const char *box_id = client_ctx->state->box.id;
+    t_ha_info *ret = mqtt_find_box_locked(box_id);
+    if (ret)
+    {
+        mqtt_box_cmd_ctx_t *cmd_ctx = &mqtt_box_cmd_contexts[ret - ha_box_instances];
+        /* Deleting a box moves the ones after it to other overlays. A request that was
+           already running then still points to the overlay the box had, which may be
+           empty or another box's by now. */
+        const char *common_name = client_ctx->settings->commonName;
+        const char *unique_id = client_ctx->settings->internal.overlayUniqueId;
+        if (client_ctx->settings->internal.overlayNumber > 0 &&
+            common_name && box_id && !osStrcmp(common_name, box_id) &&
+            unique_id && unique_id[0] != '\0')
+        {
+            osSnprintf(cmd_ctx->unique_id, sizeof(cmd_ctx->unique_id), "%s", unique_id);
+            cmd_ctx->stream_overlay_id = client_ctx->settings->internal.overlayNumber;
+        }
+    }
+    else
     {
         for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
         {
@@ -1503,7 +1530,6 @@ t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
         }
     }
     mutex_unlock(MUTEX_MQTT_BOX);
-    osFreeMem(name);
     return ret;
 }
 
@@ -1557,7 +1583,7 @@ void mqtt_init()
         case TYPE_UNSIGNED:
             entity.type = ha_number;
             entity.min = s->min.unsigned_value;
-            entity.max = s->max.unsigned_value;
+            entity.max = settings_get_unsigned_max(s, get_settings());
             break;
         case TYPE_SIGNED:
             entity.type = ha_number;
