@@ -1,0 +1,5039 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "TeddyCloud API",
+    "version": "1.0.0",
+    "summary": "HTTP API of the TeddyCloud web interface (/api routes).",
+    "description": "This document describes every route under `/api` that the TeddyCloud server\nregisters in `src/server.c`. It is the basis for tooling such as an MCP server.\n\nConventions used throughout:\n\n- Routes are matched by prefix on the server. A route such as `/api/trigger`\n  accepts `/api/triggerExit`, so each trigger action is listed as its own path.\n  An unknown trigger action answers 200 with the body `FAILED`.\n- Query parameters are read from the URL. Form fields (`application/x-www-form-urlencoded`)\n  are read from the request body for the routes marked as such.\n- Check the status code. Only the login routes, the `/api/cfw` routes and the 401 of every\n  protected route answer errors as JSON. Otherwise an error is a plain-text message (400, 404, 409 or 500, as listed),\n  or a short HTML page when the request is badly formed (400) or something was not found (404).\n- Some errors get no answer at all: the server closes the connection. This happens when a\n  directory (`overlay`, `special`) is not usable, when a form body is 32 KiB or larger and\n  where a route says so.\n- Many JSON answers have the content type `text/json`, and files are sent as\n  `application/octet-stream` even if they hold JSON. The content types listed here are the ones sent.\n- Routes that send a file also accept a `Range` header and then answer 206.\n- `overlay` selects the settings of one box (its `ID` from `/api/getBoxes`).\n  When omitted or unknown the base settings are used.\n- `special=library` switches a file route to the library directory and\n  `special=custom_img` to the custom picture directory.\n- Authentication is optional. It is enforced only when web login protection is\n  enabled. Then a request needs a bearer token (`Authorization: Bearer <token>`) or\n  the `tc_web_session` cookie that `POST /api/auth/login` sets. Routes marked\n  `security: []` are reachable without login.\n- The `/cache/`, `/content/` and `/v1`, `/v2`, `/v3` routes are not part of this document.\n- The server serves this document itself at `/api/openapi.json`. In the repository it is\n  `contrib/data/www/api/openapi.json`.\n",
+    "contact": {
+      "name": "TeddyCloud project",
+      "url": "https://github.com/toniebox-reverse-engineering/teddycloud"
+    },
+    "license": {
+      "name": "GPL-2.0",
+      "url": "https://github.com/toniebox-reverse-engineering/teddycloud/blob/develop/LICENSE"
+    }
+  },
+  "servers": [
+    {
+      "url": "{scheme}://{host}",
+      "description": "TeddyCloud server",
+      "variables": {
+        "scheme": {
+          "default": "http",
+          "enum": [
+            "http",
+            "https"
+          ]
+        },
+        "host": {
+          "default": "127.0.0.1:80",
+          "description": "Host and port of the TeddyCloud web interface."
+        }
+      }
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {
+      "cookieAuth": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Auth",
+      "description": "Web login, sessions and login users."
+    },
+    {
+      "name": "Files",
+      "description": "Content directory listing, upload, move and delete."
+    },
+    {
+      "name": "Tonies",
+      "description": "Tonies database (tonies.json) and custom tonies."
+    },
+    {
+      "name": "Tags",
+      "description": "Tag (RFID) lookup and assignment."
+    },
+    {
+      "name": "Boxes",
+      "description": "Toniebox devices and their metadata."
+    },
+    {
+      "name": "Settings",
+      "description": "Server settings, with optional overlays."
+    },
+    {
+      "name": "Certificates",
+      "description": "Server and box certificates."
+    },
+    {
+      "name": "Firmware",
+      "description": "ESP32 firmware helpers."
+    },
+    {
+      "name": "System",
+      "description": "Statistics, cache, plugins and server triggers."
+    },
+    {
+      "name": "Events",
+      "description": "Server-sent events from the box."
+    },
+    {
+      "name": "Custom firmware",
+      "description": "Boxes with the open custom firmware. Every route answers 404 while `cfw.enabled` is off."
+    }
+  ],
+  "paths": {
+    "/api/auth/status": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "getAuthStatus",
+        "summary": "Read the web login state",
+        "description": "Reports whether login protection is on and whether the caller is logged in. Does not require login.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Login state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "login",
+        "summary": "Log in with a username and password",
+        "description": "On success the response carries a bearer token and sets the `tc_web_session` cookie.\nAfter 5 failures one client IP is locked for 10 minutes (429).\n",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Logged in.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Session cookie `tc_web_session`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "429": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "logout",
+        "summary": "End the current session",
+        "description": "Ends the session of the bearer token or cookie and clears the cookie.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/refresh-token": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "refreshAuthToken",
+        "summary": "Extend the current session",
+        "description": "Extends the session of the bearer token or cookie, renews the cookie if it holds this session, and returns the user name. Reachable without login, but answers 401 without a valid session.",
+        "responses": {
+          "200": {
+            "description": "Session is valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/auth/users/get": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "listAuthUsers",
+        "summary": "List login users",
+        "responses": {
+          "200": {
+            "description": "Login users and the login state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthUsers"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/auth/users/create": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "createAuthUser",
+        "summary": "Create a login user",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "User created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedUser"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "500": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        },
+        "description": "At most 32 users. User names are compared without regard to case."
+      }
+    },
+    "/api/auth/users/delete": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "deleteAuthUser",
+        "summary": "Delete a login user",
+        "description": "Deleting the last user turns login protection off.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsernameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "User deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedUser"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "500": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/api/auth/users/updatePassword": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "updateAuthUserPassword",
+        "summary": "Change a login user's password",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "500": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/api/auth/enabled": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "setAuthEnabled",
+        "summary": "Turn login protection on or off",
+        "description": "Turning it on needs at least one login user. Not possible when the environment variable TEDDYCLOUD_WEB_AUTH_DISABLE is set.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Login protection state updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthEnabled"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ApiError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/ApiError"
+          }
+        }
+      }
+    },
+    "/api/plugins/get": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "listPlugins",
+        "summary": "List installed plugins",
+        "description": "Returns the folder names of the plugins directory, an empty list when there is no such directory.",
+        "responses": {
+          "200": {
+            "description": "Plugin folder names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/fileIndex": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "listFiles",
+        "summary": "List a content directory (v1 format)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Directory to list, relative to the root directory.",
+            "schema": {
+              "type": "string",
+              "default": "/"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Directory entries.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileIndexV1"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "A directory that does not exist gives an empty list."
+      }
+    },
+    "/api/fileIndexV2": {
+      "get": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "listFilesV2",
+        "summary": "List a content directory with tag and listened data",
+        "description": "Like `listFiles`, plus TAF header data, listened state and hide flags. The list has a `..` entry; the `.json` file of a content file is left out. For a directory that does not exist the connection is closed without an answer.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Directory to list, relative to the root directory.",
+            "schema": {
+              "type": "string",
+              "default": "/"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Directory entries.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileIndexV2"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/fileSetListened": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "setFileListened",
+        "summary": "Mark a file as listened or not listened",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "description": "File path relative to the content root.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "listened"
+                ],
+                "properties": {
+                  "listened": {
+                    "type": "string",
+                    "enum": [
+                      "true",
+                      "false"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BinaryOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "`path` is missing. The body is an HTML page."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The file does not exist. The body is an HTML page."
+          }
+        }
+      }
+    },
+    "/api/fileUpload": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "uploadFile",
+        "summary": "Upload a file into a content directory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Target directory, relative to the root directory.",
+            "schema": {
+              "type": "string",
+              "default": "/"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The file to store. The file name of the part is used."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The directory does not exist (`invalid path: ...`) or the upload failed. In the latter case the body is `OK` nevertheless, so check the status."
+          }
+        },
+        "description": "An existing file is overwritten."
+      }
+    },
+    "/api/fileDelete": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "deleteFile",
+        "summary": "Delete a file",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "File path relative to the content root, as plain text.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error deleting '<path>': <reason>`, for example `it does not exist`."
+          }
+        }
+      }
+    },
+    "/api/fileMove": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "moveFile",
+        "summary": "Move or rename a file",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "target"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "description": "Current path relative to the content root."
+                  },
+                  "target": {
+                    "type": "string",
+                    "description": "New path relative to the content root."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "`source` or `target` is missing. The body is an HTML page."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error moving file ...`. An existing target is not overwritten."
+          }
+        }
+      }
+    },
+    "/api/dirCreate": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "createDirectory",
+        "summary": "Create a directory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Directory path relative to the content root, as plain text.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`path too long`, more than 256 bytes."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error creating directory ...`, also when it already exists."
+          }
+        }
+      }
+    },
+    "/api/dirDelete": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "deleteDirectory",
+        "summary": "Delete an empty directory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Directory path relative to the content root, as plain text.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`Error deleting directory '<path>': <reason>`, for example `the directory is not empty` or `it does not exist`."
+          }
+        }
+      }
+    },
+    "/api/fileEncode": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "encodeFiles",
+        "summary": "Encode source audio files into a target file",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "target",
+                  "source"
+                ],
+                "properties": {
+                  "target": {
+                    "type": "string",
+                    "description": "Target path relative to the content root."
+                  },
+                  "source": {
+                    "type": "array",
+                    "description": "Source paths. Send the field once per source file.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "maxItems": 99
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Body is `OK` and a line break.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "OK\r\n"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest",
+            "description": "`target` or `source` is missing, or a source file does not exist. The body is an HTML page."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The target already exists or the encoding failed."
+          }
+        },
+        "description": "Each source file becomes one chapter. An existing target is not overwritten."
+      }
+    },
+    "/api/pcmUpload": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "uploadPcm",
+        "summary": "Upload PCM audio and encode it into a Tonie audio file",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Target directory, relative to the root directory.",
+            "schema": {
+              "type": "string",
+              "default": "/"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Name of the new file.",
+            "schema": {
+              "type": "string",
+              "default": "unnamed"
+            }
+          },
+          {
+            "name": "uid",
+            "in": "query",
+            "description": "Accepted, but only logged.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "audioId",
+            "in": "query",
+            "description": "Audio ID written to the file header.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The directory does not exist (`invalid path: ...`) or the upload failed. In the latter case the body is `OK` nevertheless, so check the status."
+          }
+        },
+        "description": "The PCM data is 16 bit little endian, stereo, 48 kHz. Each part of the upload becomes one chapter. An existing file is overwritten."
+      }
+    },
+    "/api/tafUpload": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "uploadTaf",
+        "summary": "Upload a Tonie audio file (TAF)",
+        "description": "The file is stored under the file name of the part and overwrites an existing one, but `name` is the file that is checked. Send the same name in both, otherwise the answer is 500 and the uploaded file stays.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Target directory, relative to the root directory.",
+            "schema": {
+              "type": "string",
+              "default": "/"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Must be the same as the file name of the part.",
+            "schema": {
+              "type": "string",
+              "default": "unnamed.taf"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The directory does not exist (`invalid path: ...`), `Upload failed`, or `TAF validation failed`; then the file called `name` is deleted."
+          }
+        }
+      }
+    },
+    "/api/migrateContent2Lib": {
+      "post": {
+        "tags": [
+          "Files"
+        ],
+        "operationId": "migrateContentToLibrary",
+        "summary": "Move a tag's content into the library",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ruid"
+                ],
+                "properties": {
+                  "ruid": {
+                    "type": "string",
+                    "description": "16-character tag ID.",
+                    "minLength": 16,
+                    "maxLength": 16
+                  },
+                  "libroot": {
+                    "type": "string",
+                    "enum": [
+                      "true",
+                      "false"
+                    ],
+                    "default": "false",
+                    "description": "`true` moves the file to the root of the library, every other value to its default subdirectory."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BinaryOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The tag has no content file of its own, or it could not be moved. The body is an HTML page."
+          }
+        },
+        "description": "A `ruid` that does not have 16 characters is answered with `OK`, but nothing is moved."
+      }
+    },
+    "/api/getFile/ca.der": {
+      "get": {
+        "tags": [
+          "Certificates"
+        ],
+        "operationId": "getCaCertificate",
+        "summary": "Download the CA certificate (DER)",
+        "description": "The server answers this path with the CA certificate file from its base directory.",
+        "responses": {
+          "200": {
+            "description": "DER-encoded CA certificate.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/getFile/c2.der": {
+      "get": {
+        "tags": [
+          "Certificates"
+        ],
+        "operationId": "getCaCertificateAlias",
+        "summary": "Download the CA certificate under the c2.der name",
+        "description": "Same handler and response as `getCaCertificate`.",
+        "responses": {
+          "200": {
+            "description": "DER-encoded CA certificate.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/uploadCert": {
+      "post": {
+        "tags": [
+          "Certificates"
+        ],
+        "operationId": "uploadCertificate",
+        "summary": "Upload a certificate file",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The certificate. The file name of the part is used."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The certificate directory is not usable, or the upload failed; then the body is empty."
+          }
+        },
+        "description": "The file is stored in the certificate directory. `ca.der`, `client.der` and `private.der` are also set as the client certificate of the box and loaded."
+      }
+    },
+    "/api/esp32/extractCerts": {
+      "post": {
+        "tags": [
+          "Firmware"
+        ],
+        "operationId": "extractEsp32Certificates",
+        "summary": "Extract certificates from an uploaded ESP32 firmware",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "description": "Firmware file name in the firmware directory. After the first `_` it must have the 12 hex digits of the MAC address, for example `ESP32_AABBCCDDEEFF.bin`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "overwrite",
+            "in": "query",
+            "description": "Replace certificates that already exist.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The file name is not valid. The body is an HTML page."
+          },
+          "409": {
+            "$ref": "#/components/responses/TextError",
+            "description": "Another certificate already exists and `overwrite` is not set."
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The certificates could not be extracted."
+          }
+        },
+        "description": "Stores the certificates in a directory named after the MAC address, and in the certificate directory itself if it has none yet. Without `filename` the connection is closed without an answer."
+      }
+    },
+    "/api/esp32/uploadFirmware": {
+      "post": {
+        "tags": [
+          "Firmware"
+        ],
+        "operationId": "uploadEsp32Firmware",
+        "summary": "Upload an ESP32 firmware image",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Name of the stored file, for `filename` of the other firmware routes.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`No file received`."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The firmware directory is not usable or the upload failed."
+          }
+        },
+        "description": "The file is stored under the file name of the part plus `.bin`; when that exists, `_1`, `_2` and so on is added before `.bin`."
+      }
+    },
+    "/api/esp32/patchFirmware": {
+      "get": {
+        "tags": [
+          "Firmware"
+        ],
+        "operationId": "patchEsp32Firmware",
+        "summary": "Patch a stored ESP32 firmware and download it",
+        "description": "Writes the CA certificate of this server into the firmware image, and the host name, port and Wi-Fi credentials if given, and returns the patched file. Without `filename` the connection is closed without an answer.",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Firmware file name in the firmware directory. After the first `_` it must have the 12 hex digits of the MAC address, for example `ESP32_AABBCCDDEEFF.bin`."
+          },
+          {
+            "name": "hostname",
+            "in": "query",
+            "description": "New TeddyCloud host name.",
+            "schema": {
+              "type": "string",
+              "maxLength": 31
+            }
+          },
+          {
+            "name": "hostname_old",
+            "in": "query",
+            "description": "Host name to replace in the firmware. Omit for the original ones.",
+            "schema": {
+              "type": "string",
+              "maxLength": 31
+            }
+          },
+          {
+            "name": "port",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "wifi_ssid",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "wifi_pass",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Patched firmware image.",
+            "content": {
+              "binary/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The file name is not valid, the file does not exist, or patching failed. The body is an HTML page."
+          }
+        }
+      }
+    },
+    "/api/toniesJson": {
+      "get": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "getToniesJson",
+        "summary": "Download the tonies database",
+        "description": "Returns the stored tonies.json file unchanged.",
+        "responses": {
+          "200": {
+            "description": "Contents of tonies.json.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "description": "Entries with the fields of `CustomTonie`.",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "There is no tonies.json. The body is an HTML page."
+          }
+        }
+      }
+    },
+    "/api/toniePicture": {
+      "get": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "getToniePicture",
+        "summary": "Read the picture of a tonie through this server",
+        "description": "Sends a picture of the tonies databases from the cache of this server and downloads it before if needed. The web UI cannot read the pictures from their original host (CORS). Other URLs are refused.",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "required": true,
+            "description": "Original picture URL, exactly as in `tonies.json` or `tonies.custom.json`.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture. The content type follows the file extension.",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "`url` is missing, not a picture of the tonies databases, or could not be downloaded. The body is an HTML page."
+          }
+        }
+      }
+    },
+    "/api/toniesJsonSearch": {
+      "get": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "searchToniesJson",
+        "summary": "Search the tonies database",
+        "description": "Finds entries whose model, series or episode contains the text, without regard to case. An entry has to match one of the filters. At most 60 results, custom tonies first; without a filter the list is empty.",
+        "parameters": [
+          {
+            "name": "searchModel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "searchSeries",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "searchEpisode",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching entries.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TonieInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/toniesJsonUpdate": {
+      "get": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "updateToniesJson",
+        "summary": "Download the latest tonies database from the cloud",
+        "responses": {
+          "200": {
+            "description": "The update was started.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "Triggered tonies.json update"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "Starts the download and answers at once."
+      }
+    },
+    "/api/toniesJsonReload": {
+      "get": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "reloadToniesJson",
+        "summary": "Reload the tonies database from disk",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/toniesCustomJson": {
+      "get": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "listCustomTonies",
+        "summary": "List custom tonies",
+        "responses": {
+          "200": {
+            "description": "All custom tonie entries. A file that cannot be read gives an empty list, then sent as `application/json`.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomTonie"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/toniesCustomJsonUpsert": {
+      "post": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "upsertCustomTonies",
+        "summary": "Add or update custom tonies by model",
+        "description": "Accepts one object or an array of objects. An entry with the same `model` is replaced as a whole.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CustomTonie"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/CustomTonie"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError"
+          }
+        }
+      }
+    },
+    "/api/toniesCustomJsonDelete": {
+      "post": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "deleteCustomTonies",
+        "summary": "Delete custom tonies by model",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "models"
+                    ],
+                    "properties": {
+                      "models": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "minItems": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError"
+          }
+        },
+        "description": "Models that do not exist are ignored."
+      }
+    },
+    "/api/toniesCustomJsonRename": {
+      "post": {
+        "tags": [
+          "Tonies"
+        ],
+        "operationId": "renameCustomTonie",
+        "summary": "Rename a custom tonie's model",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "fromModel",
+                  "toModel"
+                ],
+                "properties": {
+                  "fromModel": {
+                    "type": "string"
+                  },
+                  "toModel": {
+                    "type": "string"
+                  },
+                  "updateContentJson": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Also update the model in content JSON files that use the old model."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The payload is not valid or the target model already exists."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The source model does not exist."
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError"
+          }
+        }
+      }
+    },
+    "/api/tonieboxesJson": {
+      "get": {
+        "tags": [
+          "Boxes"
+        ],
+        "operationId": "listTonieboxesJson",
+        "summary": "List the tonieboxes database entries",
+        "responses": {
+          "200": {
+            "description": "Tonieboxes database entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Toniebox"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "When the file is missing the answer is 200 with an empty body."
+      }
+    },
+    "/api/tonieboxesCustomJson": {
+      "get": {
+        "tags": [
+          "Boxes"
+        ],
+        "operationId": "getTonieboxesCustomJson",
+        "summary": "Download the custom tonieboxes file",
+        "responses": {
+          "200": {
+            "description": "Contents of the custom tonieboxes file.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "The file is created with an empty list when it is missing."
+      }
+    },
+    "/api/getBoxes": {
+      "get": {
+        "tags": [
+          "Boxes"
+        ],
+        "operationId": "listBoxes",
+        "summary": "List Toniebox devices seen by the server",
+        "responses": {
+          "200": {
+            "description": "Boxes.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoxList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/getTagIndex": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "listTags",
+        "summary": "List all known tags",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Known tags.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagIndex"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/getTagInfo": {
+      "get": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "getTagInfo",
+        "summary": "Read one tag's details",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Ruid"
+          },
+          {
+            "name": "validate",
+            "in": "query",
+            "description": "`true` reads the whole audio file to check its hash and length, see `corrupt`.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tag details.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagInfoResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "The tag is not known. The body is an HTML page."
+          }
+        },
+        "description": "Without `ruid` the connection is closed without an answer."
+      }
+    },
+    "/api/assignUnknown": {
+      "post": {
+        "tags": [
+          "Tags"
+        ],
+        "operationId": "assignUnknownTag",
+        "summary": "Assign the next unknown tag to a path",
+        "description": "The next unknown tag gets the given TAF file. Only one path is kept, a new one replaces it.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "$ref": "#/components/parameters/Special"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "description": "TAF file relative to the root directory.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BinaryOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/settings/getIndex": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "operationId": "listSettings",
+        "summary": "List all settings with type, value and limits",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "name": "internal",
+            "in": "query",
+            "description": "Include internal settings when `true`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "nolevel",
+            "in": "query",
+            "description": "Include settings above the configured settings level when `true`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Settings index.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsIndex"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "Secret settings, such as private keys, are never listed."
+      }
+    },
+    "/api/settings/get/{name}": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "operationId": "getSetting",
+        "summary": "Read one setting value",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Setting name, for example `core.server.http_port`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The setting value as text.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound",
+            "description": "There is no such setting. The body is an HTML page."
+          }
+        },
+        "description": "A secret setting answers 200 with `ERROR`."
+      }
+    },
+    "/api/settings/set/{name}": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "operationId": "setSetting",
+        "summary": "Set one setting value",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Setting name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The new value as plain text, less than 4096 bytes. Only a text setting can be empty.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`invalid value`: the value was refused, for example because it is out of range."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`unknown setting`."
+          }
+        }
+      }
+    },
+    "/api/settings/reset/{name}": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "operationId": "resetSetting",
+        "summary": "Reset one setting to its default",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Body is `OK` when the setting was reset, `ERROR` otherwise, for example for an unknown setting. The status is 200 in both cases.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "OK",
+                    "ERROR"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/settings/removeOverlay": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "operationId": "removeOverlay",
+        "summary": "Delete a settings overlay",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "description": "`ID` of the box, see `/api/getBoxes`.",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/BinaryOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "Forgets the box and its settings. Without `overlay`, or for one that does not exist, the connection is closed without an answer."
+      }
+    },
+    "/api/jsonStore/{name}": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "getJsonDocument",
+        "summary": "Read a JSON document of the web UI or a plugin",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Name of the document. Plugins use `plugin.<name of the plugin>`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document as it was saved.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The name is not allowed."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/TextError",
+            "description": "There is no such document."
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "setJsonDocument",
+        "summary": "Save or delete a JSON document of the web UI or a plugin",
+        "description": "Replaces the whole document. `null` deletes it. The documents are the same for every user of the web UI and not protected from other plugins, so do not save passwords there.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Name of the document. Plugins use `plugin.<name of the plugin>`.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Any JSON up to 1 MiB.",
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "The name is not allowed or the body is not valid JSON."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/TextError"
+          }
+        }
+      }
+    },
+    "/api/stats": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "getStats",
+        "summary": "Read server statistics",
+        "responses": {
+          "200": {
+            "description": "Statistics.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stats"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/cacheStats": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "getCacheStats",
+        "summary": "Read cache usage",
+        "responses": {
+          "200": {
+            "description": "Cache usage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheStats"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/cacheFlush": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "flushCache",
+        "summary": "Delete cached files",
+        "responses": {
+          "200": {
+            "description": "Number of deleted files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheFlushResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/triggerExit": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "triggerExit",
+        "summary": "Stop the server",
+        "description": "Sets the exit flag. The process then ends with the user-quit return code.",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/triggerRestart": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "triggerRestart",
+        "summary": "Restart the server",
+        "description": "Sets the exit flag. The process then ends with the user-restart return code.",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/triggerReloadConfig": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "triggerReloadConfig",
+        "summary": "Reload the configuration file",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/triggerWriteConfig": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "operationId": "triggerWriteConfig",
+        "summary": "Write the current configuration to disk",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TextOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/sse": {
+      "get": {
+        "tags": [
+          "Events"
+        ],
+        "operationId": "subscribeEvents",
+        "summary": "Subscribe to server-sent events",
+        "description": "Opens a `text/event-stream`. Each event has an `event` name and a JSON `data` line\nwith `type` set to the event name and the value in `data`. A `keep-alive` event is sent every 15 seconds.\n\n`data` is a string, also for numbers:\n\n- `TagValid`, `TagInvalid`: UID of the tag that was placed, 16 hex digits\n- `playback`: `starting`, `started`, `stopped`\n- `ContentAudioId`, `ContentTitle`, `ContentPicture`, `ContentDuration` (seconds, 0 if unknown)\n- `VolumeLevel`, `VolumedB`\n- `BoxTilt-A`, `BoxTilt-B`: angle\n- `pressed`: `ear-big`, `ear-small`, `ear-big-double`, `ear-small-double`\n- `knock`, `tilt`: `forward`, `backward`\n- `charger`: `on`, `off`\n- `cmd`: name of a command that was sent to the box, for example `stop` or `led`\n- `keep-alive`: empty\n\n`rtnl-raw-log2` and `rtnl-raw-log3` carry the raw log entry of the box as an object in `data`.\n",
+        "responses": {
+          "200": {
+            "description": "Event stream.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "description": "All 8 event streams are in use. The body is empty."
+          }
+        }
+      }
+    },
+    "/api/cfw/boxes": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwBoxes",
+        "summary": "List the boxes with their firmware, battery and update state",
+        "responses": {
+          "200": {
+            "description": "Boxes.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwBoxes"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/tags": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwTags",
+        "summary": "List the tags with settings or events",
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "tags"
+                  ],
+                  "properties": {
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "ruid",
+                          "kind",
+                          "timestamp"
+                        ],
+                        "properties": {
+                          "ruid": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "profile",
+                              "event"
+                            ]
+                          },
+                          "timestamp": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/tag": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwTag",
+        "summary": "Read the settings or the event of a tag",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Ruid"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tag. `kind` is `none` without settings.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwTag"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`ruid` is missing or not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "setCfwTag",
+        "summary": "Set the settings or the event of a tag",
+        "description": "Replaces all settings of the tag. The boxes get them at once or with their next freshness check.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Ruid"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "profile",
+                      "event"
+                    ]
+                  },
+                  "profile": {
+                    "$ref": "#/components/schemas/CfwProfile"
+                  },
+                  "event": {
+                    "$ref": "#/components/schemas/CfwEvent"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`ruid`, `kind` or a value is not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "500": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The settings could not be stored."
+          }
+        }
+      }
+    },
+    "/api/cfw/remote": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "sendCfwCommand",
+        "summary": "Send a remote command to a box",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "command"
+                ],
+                "properties": {
+                  "command": {
+                    "type": "string",
+                    "enum": [
+                      "pause",
+                      "continue",
+                      "stop",
+                      "next",
+                      "prev",
+                      "volume",
+                      "play",
+                      "status",
+                      "updateCheck"
+                    ]
+                  },
+                  "volume": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15,
+                    "description": "For `volume`."
+                  },
+                  "ruid": {
+                    "type": "string",
+                    "description": "For `play`: the tag to play."
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "For `play` instead of `ruid`: a TAF or TAP file, relative to the library directory."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The command or its argument is not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such box."
+          },
+          "409": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The box is not online or takes no remote commands."
+          },
+          "429": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "Too many commands are waiting."
+          }
+        }
+      }
+    },
+    "/api/cfw/status": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwStatus",
+        "summary": "Read the playback state of a box",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State. Fields the box has not reported are missing.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such box."
+          }
+        }
+      }
+    },
+    "/api/cfw/battery": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwBatteryLog",
+        "summary": "Download the battery log of a box",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Battery log.",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off, there is no such box or it has no log."
+          }
+        }
+      }
+    },
+    "/api/cfw/resume": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwResume",
+        "summary": "List the positions shared between boxes",
+        "responses": {
+          "200": {
+            "description": "Positions by tag.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CfwResume"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/resume/choose": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "chooseCfwResume",
+        "summary": "Decide a conflict of shared positions",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Ruid"
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "description": "Index in `branches` of `/api/cfw/resume`.",
+            "schema": {
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`ruid` or `branch` is missing or not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "409": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "There is no such conflict."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwFirmware",
+        "summary": "List the firmware library and the GitHub releases",
+        "responses": {
+          "200": {
+            "description": "Library.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwFirmware"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/upload": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "uploadCfwFirmware",
+        "summary": "Add an image, a release package or a setup page to the library",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "description": "Channel of the image.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "release",
+                "beta",
+                "alpha"
+              ],
+              "default": "beta"
+            }
+          },
+          {
+            "name": "hostname",
+            "in": "query",
+            "description": "Original ESP32 firmware only: new host name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "hostname_old",
+            "in": "query",
+            "description": "Original ESP32 firmware only: host name to replace.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "port",
+            "in": "query",
+            "description": "Original ESP32 firmware only: new port.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "build",
+            "in": "query",
+            "description": "Setup page only: image it belongs to. Omit for the default page.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "description": "Setup page only: platform of that image.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cc3200",
+                "esp32"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Added. An image or a package gives `image` and `images`, a setup page gives `page`.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "message"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "image": {
+                      "$ref": "#/components/schemas/CfwImage"
+                    },
+                    "images": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CfwImage"
+                      }
+                    },
+                    "page": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "label"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "No file was received or it was refused."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "500": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "Out of memory."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/edit": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "editCfwFirmware",
+        "summary": "Change the channel or the notes of an image",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "build",
+                  "platform"
+                ],
+                "properties": {
+                  "build": {
+                    "type": "integer"
+                  },
+                  "platform": {
+                    "type": "string",
+                    "enum": [
+                      "cc3200",
+                      "esp32"
+                    ]
+                  },
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "release",
+                      "beta",
+                      "alpha"
+                    ]
+                  },
+                  "notes": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The channel is not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such image."
+          },
+          "500": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The change could not be saved."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/delete": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "deleteCfwFirmware",
+        "summary": "Delete an image from the library",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "build",
+                  "platform"
+                ],
+                "properties": {
+                  "build": {
+                    "type": "integer"
+                  },
+                  "platform": {
+                    "type": "string",
+                    "enum": [
+                      "cc3200",
+                      "esp32"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such image."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/github": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "checkCfwGithub",
+        "summary": "Ask GitHub for new releases",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "502": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "GitHub could not be asked."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/githubDownload": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "downloadCfwRelease",
+        "summary": "Download a GitHub release into the library",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tag"
+                ],
+                "properties": {
+                  "tag": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`tag` is missing."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "502": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The download failed."
+          }
+        }
+      }
+    },
+    "/api/cfw/deliver": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "deliverCfwFirmware",
+        "summary": "Assign an image to a box",
+        "description": "`message` tells when the box takes the image, or why it does not.",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "build": {
+                    "type": "integer",
+                    "description": "Image to assign, 0 for none. Omit it with `now` to keep the assignment."
+                  },
+                  "now": {
+                    "type": "boolean",
+                    "description": "The box checks for its update at once."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off, or there is no such box or image."
+          },
+          "409": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The image is for another platform, or without `build`: the box takes no commands."
+          },
+          "429": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "Without `build`: too many commands are waiting."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Token returned by `POST /api/auth/login`."
+      },
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "tc_web_session",
+        "description": "Session cookie set by `POST /api/auth/login`."
+      }
+    },
+    "parameters": {
+      "Overlay": {
+        "name": "overlay",
+        "in": "query",
+        "description": "`ID` of a box (see `/api/getBoxes`) to use its settings. Omit for the base settings; an unknown one also gives the base settings.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Special": {
+        "name": "special",
+        "in": "query",
+        "description": "`library` uses the library directory, `custom_img` the custom picture directory. Omit for the content directory.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "library",
+            "custom_img"
+          ]
+        }
+      },
+      "Ruid": {
+        "name": "ruid",
+        "in": "query",
+        "required": true,
+        "description": "16-character hexadecimal tag ID.",
+        "schema": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^[0-9a-fA-F]{16}$"
+        }
+      }
+    },
+    "responses": {
+      "TextOk": {
+        "description": "Body is `OK`.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "OK"
+              ]
+            }
+          }
+        }
+      },
+      "BinaryOk": {
+        "description": "Body is `OK`. It is sent as `application/octet-stream`.",
+        "content": {
+          "application/octet-stream": {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "OK"
+              ]
+            }
+          }
+        }
+      },
+      "TextError": {
+        "description": "Error with a plain-text message in the body.",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ApiError": {
+        "description": "Error with a JSON body. Only the login routes use this shape.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Login protection is on and the request has no valid session.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "The request is badly formed. The body is an HTML page.",
+        "content": {
+          "text/html": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Not found. The body is an HTML page.",
+        "content": {
+          "text/html": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CfwOk": {
+        "description": "Done.",
+        "content": {
+          "text/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CfwMessage"
+            }
+          }
+        }
+      },
+      "CfwError": {
+        "description": "`ok` is `false` and `message` tells the reason.",
+        "content": {
+          "text/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CfwMessage"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Ok": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Machine-readable code, for example `invalid_body`, `unauthorized`, `exists`."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable message."
+          }
+        }
+      },
+      "Credentials": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "minLength": 4,
+            "maxLength": 128
+          }
+        }
+      },
+      "UsernameRequest": {
+        "type": "object",
+        "required": [
+          "username"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "username",
+          "token"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "Bearer token for the `Authorization` header."
+          }
+        }
+      },
+      "RefreshResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "username"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthStatus": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "loggedIn",
+          "username",
+          "envOverride",
+          "userCount"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Login protection is on and at least one user exists."
+          },
+          "loggedIn": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string",
+            "description": "Empty without a valid session."
+          },
+          "envOverride": {
+            "type": "boolean",
+            "description": "Login protection is disabled by environment variable."
+          },
+          "userCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AuthUsers": {
+        "type": "object",
+        "required": [
+          "users",
+          "enabled",
+          "envOverride"
+        ],
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "envOverride": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CreatedUser": {
+        "type": "object",
+        "required": [
+          "ok",
+          "username"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "DeletedUser": {
+        "type": "object",
+        "required": [
+          "ok",
+          "authDisabled"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "authDisabled": {
+            "type": "boolean",
+            "description": "True when the last user was deleted and login protection was turned off."
+          }
+        }
+      },
+      "AuthEnabled": {
+        "type": "object",
+        "required": [
+          "ok",
+          "enabled"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "FileIndexV1": {
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "date",
+                "size",
+                "isDirectory",
+                "desc"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string",
+                  "description": "Modification time as text."
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "isDirectory": {
+                  "type": "boolean"
+                },
+                "has_cloud_auth": {
+                  "type": "boolean",
+                  "description": "Only present when true."
+                },
+                "desc": {
+                  "type": "string",
+                  "description": "`TAF:<audio id>:<sha1>:<size>:<tracks>` for a TAF file, otherwise empty."
+                },
+                "tonieInfo": {
+                  "$ref": "#/components/schemas/TonieInfo",
+                  "description": "Only when the file or a content of the directory is found in the tonies databases."
+                }
+              }
+            }
+          }
+        }
+      },
+      "FileIndexV2": {
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "date",
+                "size",
+                "isDir"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "integer",
+                  "description": "Modification time as Unix time."
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "isDir": {
+                  "type": "boolean"
+                },
+                "listened": {
+                  "type": "boolean",
+                  "description": "Only for files, not with `special=custom_img`."
+                },
+                "hide": {
+                  "type": "boolean",
+                  "description": "Not for TAF files and not with `special=custom_img`."
+                },
+                "tafHeader": {
+                  "$ref": "#/components/schemas/TafHeader"
+                },
+                "has_cloud_auth": {
+                  "type": "boolean",
+                  "description": "Only present when true."
+                },
+                "tonieInfo": {
+                  "$ref": "#/components/schemas/TonieInfo",
+                  "description": "Only when the file or a content of the directory is found in the tonies databases."
+                }
+              }
+            }
+          }
+        }
+      },
+      "TafHeader": {
+        "type": "object",
+        "description": "Only for TAF files.",
+        "properties": {
+          "audioId": {
+            "type": "integer"
+          },
+          "sha1Hash": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "trackSeconds": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "lengthSeconds": {
+            "type": "integer",
+            "description": "Only present when known."
+          }
+        },
+        "required": [
+          "audioId",
+          "sha1Hash",
+          "size",
+          "valid",
+          "trackSeconds"
+        ]
+      },
+      "CustomTonie": {
+        "type": "object",
+        "required": [
+          "model",
+          "series"
+        ],
+        "properties": {
+          "no": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "description": "Unique key of the entry."
+          },
+          "title": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "episodes": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "release": {
+            "type": [
+              "string",
+              "number"
+            ],
+            "description": "Stored as a string."
+          },
+          "language": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "pic": {
+            "type": "string",
+            "description": "Picture URL."
+          },
+          "audio_id": {
+            "type": "array",
+            "description": "Numeric audio IDs, stored as strings.",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "hash": {
+            "type": "array",
+            "description": "SHA-1 hashes, 40 hex characters each. Stored uppercase. Same length as `audio_id`.",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{40}$"
+            }
+          }
+        },
+        "description": "The strings and lists that are left out are stored empty."
+      },
+      "TonieInfo": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "model",
+          "series",
+          "episode",
+          "picture"
+        ],
+        "properties": {
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "episode": {
+            "type": "string"
+          },
+          "picture": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string",
+            "description": "Not present when the model is not in the tonies databases."
+          }
+        }
+      },
+      "Toniebox": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "img_src": {
+            "type": "string"
+          },
+          "crop": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "img_src"
+        ]
+      },
+      "BoxList": {
+        "type": "object",
+        "required": [
+          "boxes"
+        ],
+        "properties": {
+          "boxes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ID": {
+                  "type": "string"
+                },
+                "commonName": {
+                  "type": "string"
+                },
+                "boxName": {
+                  "type": "string"
+                },
+                "boxModel": {
+                  "type": "string"
+                },
+                "boxVersion": {
+                  "type": "integer",
+                  "description": "Hardware: 0 unknown, 1 CC3200, 2 CC3235, 3 ESP32, 4 TB2."
+                },
+                "currentTag": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Tag on the box. `null` without one, after the playback stopped, after a restart of the server until the box reports a tag, and always for a box that does not send its log (RTNL).",
+                  "properties": {
+                    "ruid": {
+                      "type": "string",
+                      "description": "16-character tag ID."
+                    },
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ruid",
+                    "valid"
+                  ]
+                }
+              },
+              "required": [
+                "ID",
+                "commonName",
+                "boxName",
+                "boxModel",
+                "boxVersion",
+                "currentTag"
+              ]
+            }
+          }
+        }
+      },
+      "TagInfo": {
+        "type": "object",
+        "properties": {
+          "ruid": {
+            "type": "string",
+            "description": "16-character tag ID."
+          },
+          "uid": {
+            "type": "string",
+            "description": "Physical tag UID."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "system",
+              "tag"
+            ]
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "corrupt": {
+            "type": "boolean",
+            "description": "The audio file is damaged. With `validate=true` its hash and length are checked as well."
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "nocloud": {
+            "type": "boolean"
+          },
+          "hasCloudAuth": {
+            "type": "boolean"
+          },
+          "isOriginalTonie": {
+            "type": "boolean",
+            "description": "True for an original tonie, false for a custom tag (its auth is all zero). Omitted when this is not known: no auth is known for the tag, or `cloud_override` is set."
+          },
+          "hide": {
+            "type": "boolean"
+          },
+          "claimed": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "trackSeconds": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "lengthSeconds": {
+            "type": "integer",
+            "description": "Only present when known."
+          },
+          "audioUrl": {
+            "type": "string"
+          },
+          "downloadTriggerUrl": {
+            "type": "string",
+            "description": "Only present when there is no content yet and the cloud may be used. Empty when no auth is known."
+          },
+          "redownloadUrl": {
+            "type": "string",
+            "description": "Only present when the cached content can be downloaded from the cloud again."
+          },
+          "tonieInfo": {
+            "$ref": "#/components/schemas/TonieInfo"
+          },
+          "sourceInfo": {
+            "$ref": "#/components/schemas/TonieInfo",
+            "description": "Only present when the content belongs to another tonie than the tag."
+          }
+        },
+        "required": [
+          "ruid",
+          "uid",
+          "type",
+          "valid",
+          "exists",
+          "corrupt",
+          "live",
+          "nocloud",
+          "hasCloudAuth",
+          "hide",
+          "claimed",
+          "source",
+          "trackSeconds",
+          "audioUrl",
+          "tonieInfo"
+        ]
+      },
+      "TagInfoResponse": {
+        "type": "object",
+        "properties": {
+          "tagInfo": {
+            "$ref": "#/components/schemas/TagInfo"
+          }
+        },
+        "required": [
+          "tagInfo"
+        ]
+      },
+      "TagIndex": {
+        "type": "object",
+        "required": [
+          "tags"
+        ],
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagInfo"
+            }
+          }
+        }
+      },
+      "Stats": {
+        "type": "object",
+        "required": [
+          "stats"
+        ],
+        "properties": {
+          "stats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ID": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "ID",
+                "description",
+                "value"
+              ]
+            }
+          }
+        }
+      },
+      "CacheStats": {
+        "type": "object",
+        "properties": {
+          "total_entries": {
+            "type": "integer"
+          },
+          "exists_entries": {
+            "type": "integer"
+          },
+          "total_files": {
+            "type": "integer"
+          },
+          "total_size": {
+            "type": "integer"
+          },
+          "memory_used": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_entries",
+          "exists_entries",
+          "total_files",
+          "total_size",
+          "memory_used"
+        ]
+      },
+      "CacheFlushResult": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "deleted_files": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "message",
+          "deleted_files"
+        ]
+      },
+      "SettingsIndex": {
+        "type": "object",
+        "required": [
+          "options"
+        ],
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Setting"
+            }
+          }
+        }
+      },
+      "Setting": {
+        "type": "object",
+        "description": "One setting. The JSON type of the values depends on `type`. A few internal settings are lists; they have no `type` and no values here.",
+        "required": [
+          "ID",
+          "shortname",
+          "description",
+          "label",
+          "overlayed",
+          "internal",
+          "level"
+        ],
+        "properties": {
+          "ID": {
+            "type": "string",
+            "description": "Setting name, for example `core.server.http_port`."
+          },
+          "shortname": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "overlayed": {
+            "type": "boolean"
+          },
+          "internal": {
+            "type": "boolean"
+          },
+          "level": {
+            "type": "integer",
+            "description": "0 none, 1 basic, 2 detail, 3 expert."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "bool",
+              "uint",
+              "int",
+              "hex",
+              "string",
+              "float"
+            ]
+          },
+          "value": {
+            "description": "Current value; the JSON type follows `type`."
+          },
+          "valueInit": {
+            "description": "Default value."
+          },
+          "min": {
+            "description": "Lower limit for numeric types."
+          },
+          "max": {
+            "description": "Upper limit for numeric types."
+          }
+        }
+      },
+      "CfwMessage": {
+        "type": "object",
+        "required": [
+          "ok",
+          "message"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "CfwBoxes": {
+        "type": "object",
+        "required": [
+          "boxes"
+        ],
+        "properties": {
+          "boxes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "commonName",
+                "boxName",
+                "isCfw",
+                "platform",
+                "esp32Delivered",
+                "pageVersion",
+                "version",
+                "capabilities",
+                "updateResult",
+                "rolledBackBuild",
+                "rolledBackReason",
+                "rolledBackTime",
+                "helloTime",
+                "helloValid",
+                "online",
+                "lastOfferedBuild",
+                "lastOfferTime",
+                "showBattery",
+                "settings",
+                "update"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "`ID` from `/api/getBoxes`."
+                },
+                "commonName": {
+                  "type": "string"
+                },
+                "boxName": {
+                  "type": "string"
+                },
+                "isCfw": {
+                  "type": "boolean",
+                  "description": "The last request came from the custom firmware."
+                },
+                "platform": {
+                  "type": "string",
+                  "enum": [
+                    "cc3200",
+                    "esp32"
+                  ]
+                },
+                "esp32Delivered": {
+                  "type": "integer",
+                  "description": "How often the original firmware of an ESP32 box got its assigned image."
+                },
+                "pageVersion": {
+                  "type": "integer"
+                },
+                "version": {
+                  "type": "integer",
+                  "description": "Build number the box runs."
+                },
+                "capabilities": {
+                  "type": "integer",
+                  "description": "Capability bits of the firmware."
+                },
+                "updateResult": {
+                  "type": "integer"
+                },
+                "rolledBackBuild": {
+                  "type": "integer"
+                },
+                "rolledBackReason": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "box",
+                    "left",
+                    "attempts"
+                  ]
+                },
+                "rolledBackTime": {
+                  "type": "integer",
+                  "description": "Unix time in seconds, 0 for none."
+                },
+                "helloTime": {
+                  "type": "integer",
+                  "description": "Unix time in seconds, 0 for none."
+                },
+                "helloValid": {
+                  "type": "boolean"
+                },
+                "online": {
+                  "type": "boolean"
+                },
+                "lastOfferedBuild": {
+                  "type": "integer"
+                },
+                "lastOfferTime": {
+                  "type": "integer",
+                  "description": "Unix time in seconds, 0 for none."
+                },
+                "showBattery": {
+                  "type": "boolean"
+                },
+                "battery": {
+                  "type": "object",
+                  "required": [
+                    "mv",
+                    "station",
+                    "low",
+                    "critical",
+                    "implausible",
+                    "reason",
+                    "time"
+                  ],
+                  "properties": {
+                    "mv": {
+                      "type": "integer",
+                      "description": "Voltage in millivolts."
+                    },
+                    "station": {
+                      "type": "boolean",
+                      "description": "On the charging station."
+                    },
+                    "low": {
+                      "type": "boolean"
+                    },
+                    "critical": {
+                      "type": "boolean"
+                    },
+                    "implausible": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": "integer"
+                    },
+                    "time": {
+                      "type": "integer",
+                      "description": "Unix time in seconds, 0 for none."
+                    },
+                    "percent": {
+                      "type": "integer"
+                    },
+                    "remainingMin": {
+                      "type": "integer",
+                      "description": "Playing time left in minutes."
+                    },
+                    "learned": {
+                      "type": "boolean",
+                      "description": "The capacity was learned from this box."
+                    }
+                  }
+                },
+                "settings": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "settingsSync",
+                    "remoteControl"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "settingsSync": {
+                      "type": "boolean"
+                    },
+                    "remoteControl": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "update": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "channel",
+                    "mode",
+                    "target",
+                    "allowRolledBack",
+                    "next"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "release",
+                        "beta",
+                        "alpha",
+                        "none"
+                      ]
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "manual",
+                        "automatic"
+                      ]
+                    },
+                    "target": {
+                      "type": "integer",
+                      "description": "Assigned build, 0 for none."
+                    },
+                    "allowRolledBack": {
+                      "type": "boolean"
+                    },
+                    "next": {
+                      "type": "integer",
+                      "description": "Build the box gets with its next check, 0 for none."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CfwProfile": {
+        "type": "object",
+        "description": "Settings of a tonie. `null` or a missing field keeps the setting of the box.",
+        "properties": {
+          "resume": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "shuffle": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "sleepMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "speakerLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 15
+          },
+          "headphoneLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 15
+          },
+          "ledLevel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "0 on, 1 off, 2 dimmed, 5 off permanently, 6 dimmed permanently."
+          },
+          "slapLock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tiltLock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "volumeLock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "globalResume": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "CfwEvent": {
+        "type": "object",
+        "description": "What an event tag does.",
+        "required": [
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "action",
+                "mode",
+                "value"
+              ],
+              "properties": {
+                "action": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 19
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535,
+                  "description": "Up to 16383, for the idle times (actions 17 and 18) up to 65535 minutes."
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "tones": {
+            "type": "boolean",
+            "default": true,
+            "description": "Feedback tones."
+          },
+          "temporary": {
+            "type": "boolean",
+            "default": false,
+            "description": "The box settings hold until the box is switched off."
+          }
+        }
+      },
+      "CfwResumePosition": {
+        "type": "object",
+        "required": [
+          "box",
+          "base",
+          "listened",
+          "audioId",
+          "position",
+          "seed",
+          "index",
+          "chapters",
+          "flags",
+          "time"
+        ],
+        "properties": {
+          "box": {
+            "type": "string"
+          },
+          "base": {
+            "type": "integer"
+          },
+          "listened": {
+            "type": "integer"
+          },
+          "audioId": {
+            "type": "integer"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "chapters": {
+            "type": "integer"
+          },
+          "flags": {
+            "type": "integer"
+          },
+          "time": {
+            "type": "integer",
+            "description": "Unix time in seconds, 0 for none."
+          }
+        }
+      },
+      "CfwResume": {
+        "type": "object",
+        "required": [
+          "ruid",
+          "global",
+          "revision",
+          "last",
+          "conflict",
+          "branches",
+          "onBox"
+        ],
+        "properties": {
+          "ruid": {
+            "type": "string"
+          },
+          "global": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "last": {
+            "$ref": "#/components/schemas/CfwResumePosition"
+          },
+          "current": {
+            "$ref": "#/components/schemas/CfwResumePosition"
+          },
+          "conflict": {
+            "type": "boolean",
+            "description": "The positions of the boxes went apart, a user has to choose one of the `branches`."
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CfwResumePosition"
+            }
+          },
+          "onBox": {
+            "type": "string"
+          }
+        }
+      },
+      "CfwTag": {
+        "type": "object",
+        "required": [
+          "ruid",
+          "kind"
+        ],
+        "properties": {
+          "ruid": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "none",
+              "profile",
+              "event"
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "box",
+              "server",
+              "tool",
+              "unknown"
+            ]
+          },
+          "timestamp": {
+            "type": "integer"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/CfwProfile"
+          },
+          "event": {
+            "$ref": "#/components/schemas/CfwEvent"
+          },
+          "resume": {
+            "$ref": "#/components/schemas/CfwResume"
+          }
+        }
+      },
+      "CfwStatus": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "helloValid": {
+            "type": "boolean"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "integer"
+          },
+          "remote": {
+            "type": "boolean",
+            "description": "The box takes remote commands."
+          },
+          "queued": {
+            "type": "integer",
+            "description": "Commands waiting."
+          },
+          "status": {
+            "type": "object",
+            "required": [
+              "state",
+              "ruid",
+              "remotePlay",
+              "audioId",
+              "chapter",
+              "position",
+              "volume",
+              "limit",
+              "headphones",
+              "batteryMv",
+              "charging",
+              "locks",
+              "time"
+            ],
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "ruid": {
+                "type": "string",
+                "description": "Tag that plays, empty for none."
+              },
+              "remotePlay": {
+                "type": "boolean"
+              },
+              "audioId": {
+                "type": "integer"
+              },
+              "chapter": {
+                "type": "integer"
+              },
+              "position": {
+                "type": "integer"
+              },
+              "volume": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "headphones": {
+                "type": "boolean"
+              },
+              "batteryMv": {
+                "type": "integer"
+              },
+              "charging": {
+                "type": "boolean"
+              },
+              "locks": {
+                "type": "object",
+                "required": [
+                  "slap",
+                  "tilt",
+                  "volume"
+                ],
+                "properties": {
+                  "slap": {
+                    "type": "boolean"
+                  },
+                  "tilt": {
+                    "type": "boolean"
+                  },
+                  "volume": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "time": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              },
+              "file": {
+                "type": "string",
+                "description": "Library file played without a tag."
+              }
+            }
+          },
+          "lastResult": {
+            "type": "object",
+            "required": [
+              "command",
+              "result",
+              "time"
+            ],
+            "properties": {
+              "command": {
+                "type": "integer"
+              },
+              "result": {
+                "type": "integer"
+              },
+              "time": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              }
+            }
+          },
+          "lastLockedGesture": {
+            "type": "object",
+            "required": [
+              "gesture",
+              "source",
+              "time"
+            ],
+            "properties": {
+              "gesture": {
+                "type": "integer"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "figure",
+                  "box"
+                ]
+              },
+              "time": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              }
+            }
+          }
+        }
+      },
+      "CfwImage": {
+        "type": "object",
+        "required": [
+          "build",
+          "version",
+          "revision",
+          "buildDate",
+          "platform",
+          "original",
+          "patches",
+          "channel",
+          "source",
+          "githubTag",
+          "notes",
+          "added",
+          "size",
+          "page",
+          "pageLabel",
+          "pageRequires"
+        ],
+        "properties": {
+          "build": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "buildDate": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "cc3200",
+              "esp32"
+            ]
+          },
+          "original": {
+            "type": "boolean",
+            "description": "The original firmware of the ESP32 box."
+          },
+          "patches": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "release",
+              "beta",
+              "alpha",
+              "none"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "githubTag": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "added": {
+            "type": "integer",
+            "description": "Unix time in seconds, 0 for none."
+          },
+          "size": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer",
+            "description": "Version of its setup page, 0 for none."
+          },
+          "pageLabel": {
+            "type": "string"
+          },
+          "pageRequires": {
+            "type": "string",
+            "description": "Oldest firmware the setup page works with."
+          },
+          "pageNew": {
+            "type": "boolean",
+            "description": "The setup page differs from the one of the next older image. Only in the list."
+          }
+        }
+      },
+      "CfwFirmware": {
+        "type": "object",
+        "required": [
+          "images",
+          "defaultPage",
+          "github"
+        ],
+        "properties": {
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CfwImage"
+            }
+          },
+          "defaultPage": {
+            "type": "object",
+            "required": [
+              "page",
+              "label",
+              "requires"
+            ],
+            "properties": {
+              "page": {
+                "type": "integer"
+              },
+              "label": {
+                "type": "string"
+              },
+              "requires": {
+                "type": "string"
+              }
+            }
+          },
+          "github": {
+            "type": "object",
+            "required": [
+              "releases",
+              "lastCheck",
+              "message",
+              "repo",
+              "autoDownload"
+            ],
+            "properties": {
+              "releases": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "tag",
+                    "name",
+                    "published",
+                    "channel",
+                    "hasImage",
+                    "downloaded"
+                  ],
+                  "properties": {
+                    "tag": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "published": {
+                      "type": "string"
+                    },
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "release",
+                        "beta",
+                        "alpha",
+                        "none"
+                      ]
+                    },
+                    "hasImage": {
+                      "type": "boolean"
+                    },
+                    "downloaded": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "lastCheck": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              },
+              "message": {
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "autoDownload": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

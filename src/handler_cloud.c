@@ -76,12 +76,20 @@ error_t handleCloudTime(HttpConnection *connection, const char_t *uri, const cha
 error_t handleCloudOTA(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     error_t ret = NO_ERROR;
+
+    /* "/v1/ota" and "/v1/ota/" name no file */
+    if (osStrlen(uri) <= 8)
+    {
+        TRACE_WARNING(" >> OTA-Request without a file id\r\n");
+        return ERROR_NOT_FOUND;
+    }
+
     char *query = strdup(queryString);
     char *localUri = strdup(uri);
-    char *savelocalUri = localUri;
-    char *filename = strtok_r(&localUri[8], "?", &savelocalUri);
-    char *cv = strpbrk(query, "cv=");
-    char *timestampTxt = cv ? strtok_r(&cv[3], "&", &cv) : NULL;
+    char *filename = &localUri[8];
+    char *cv = osStrstr(query, "cv=");
+    char *saveCv = NULL;
+    char *timestampTxt = cv ? strtok_r(&cv[3], "&", &saveCv) : NULL;
 
     cloudapi_ota_t fileId = (cloudapi_ota_t)atoi(filename);
     (void)fileId;
@@ -683,6 +691,20 @@ static void restoreSourceIfNotCached(char ruid[17], const char *previousSource, 
     freeTonieInfo(tonieInfo);
 }
 
+/* The file starts with the TAF header and the block with the opus headers, the encoder writes them at once. */
+static bool streamHasAudio(const char *streamFile)
+{
+    uint32_t size = 0;
+    return fsGetFileSize(streamFile, &size) == NO_ERROR && size > 2 * TONIEFILE_FRAME_SIZE;
+}
+
+/* The encoder ended with an error and there is no audio, e.g. as the radio station is offline or the file is broken.
+   When a source breaks off later, what the box can still play is sent. */
+static bool streamFailed(const stream_ctx_t *stream_ctx, const char *streamFile)
+{
+    return stream_ctx->error != NO_ERROR && !streamHasAudio(streamFile);
+}
+
 error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx, bool_t noPassword, int ruid_begin, cloudapi_t api, bool_t forceCloud)
 {
     char ruid[17];
@@ -748,7 +770,8 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         {
             stream_ctx->taskId = osCreateTask(streamFileRel, &ffmpeg_stream_task, stream_ctx, &stream_ctx->taskParams);
 
-            while (!stream_ctx->active && stream_ctx->error == NO_ERROR)
+            /* a short source can be encoded before the first look at active */
+            while (!stream_ctx->active && !stream_ctx->quit && stream_ctx->error == NO_ERROR)
             {
                 osDelayTask(100);
             }
@@ -765,16 +788,30 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
             ffmpeg_ctx.sweep = false;
 
             osDelayTask(delay);
+        }
+        if (streamFailed(stream_ctx, tonieInfo->json._streamFile))
+        {
+            /* without an answer the box and the player of the web UI would wait for it */
+            TRACE_ERROR(" >> stream %s not available, error=%s...\r\n", tonieInfo->json._source_resolved, error2text(stream_ctx->error));
+            error = ERROR_NOT_FOUND;
+        }
+        else
+        {
             error_t response_error = httpExtSendResponseStream(connection, streamFileRel, true);
             if (response_error)
             {
                 TRACE_ERROR(" >> file %s not available or not send, error=%s...\r\n", tonieInfo->contentPath, error2text(response_error));
             }
         }
-        stream_ctx->active = false;
-        while (!stream_ctx->quit)
+        /* only the request that started the encoder may stop it: a force-restart
+         * answer must not end the stream of the box's next request */
+        if (!force_restart)
         {
-            osDelayTask(100);
+            stream_ctx->active = false;
+            while (!stream_ctx->quit)
+            {
+                osDelayTask(100);
+            }
         }
     }
     else if (tonieInfo->json._source_type == CT_SOURCE_TAP_STREAM)
@@ -800,22 +837,43 @@ error_t handleCloudContentExt(HttpConnection *connection, const char_t *uri, con
         stream_ctx->taskParams.priority = 0;
         stream_ctx->taskId = osCreateTask(streamFileRel, &tap_generate_task, stream_ctx, &stream_ctx->taskParams);
 
-        while (!stream_ctx->active && stream_ctx->error == NO_ERROR)
+        /* whether the first file can be played shows with its first audio; active: the file is not the one of an earlier try */
+        while (!stream_ctx->quit && !(stream_ctx->active && streamHasAudio(tonieInfo->contentPath)))
         {
             osDelayTask(100);
         }
 
         if (stream_ctx->error == NO_ERROR)
         {
-            error_t response_error = httpExtSendResponseStream(connection, streamFileRel, true);
+            /* a short playlist is already encoded and its .tmp moved to the final name */
+            bool_t finished = stream_ctx->quit;
+            char *finishedFileRel = &tonieInfo->json._source_resolved[osStrlen(client_ctx->settings->internal.datadirfull)];
+            error_t response_error = httpExtSendResponseStream(connection, finished ? finishedFileRel : streamFileRel, !finished);
+            if (response_error == ERROR_NOT_FOUND && !finished)
+            {
+                /* the encoder got done just now: the .tmp was moved, or deleted after an error */
+                while (!stream_ctx->quit)
+                {
+                    osDelayTask(100);
+                }
+                if (stream_ctx->error == NO_ERROR)
+                {
+                    response_error = httpExtSendResponseStream(connection, finishedFileRel, false);
+                }
+            }
+            if (response_error == ERROR_NOT_FOUND)
+            {
+                error = ERROR_NOT_FOUND; /* the encoder failed meanwhile and deleted the file */
+            }
             if (response_error)
             {
-                TRACE_ERROR(" >> file %s not available or not send, error=%s...\r\n", tonieInfo->contentPath, error2text(response_error));
+                TRACE_ERROR(" >> file %s not available or not send, error=%s...\r\n", streamFileRel, error2text(response_error));
             }
         }
         else
         {
             TRACE_ERROR(" >> TAP stream not available, error=%s...\r\n", error2text(stream_ctx->error));
+            error = ERROR_NOT_FOUND;
         }
 
         stream_ctx->active = false;
@@ -1277,7 +1335,8 @@ error_t handleCloudFreshnessCheckV3(HttpConnection *connection, const char_t *ur
     cJSON *contentObj = cJSON_GetObjectItem(inputJson, "content");
     int count = 0;
     cJSON *item = NULL;
-    if (!contentObj) {
+    /* an array has no keys (item->string is NULL) */
+    if (!cJSON_IsObject(contentObj)) {
         TRACE_WARNING("V3 Freshness JSON missing 'content' object\n");
     } else {
         count = cJSON_GetArraySize(contentObj);
@@ -1712,6 +1771,12 @@ error_t handleCloudChapterV3(HttpConnection *connection, const char_t *uri, cons
 error_t handleCloudOtaV3(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     error_t ret = NO_ERROR;
+
+    if (osStrlen(uri) <= 8)
+    {
+        return ERROR_NOT_FOUND;
+    }
+
     char *query = strdup(queryString);
     char *localUri = strdup(uri);
     char *savelocalUri = localUri;

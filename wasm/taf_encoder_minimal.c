@@ -35,6 +35,7 @@
 #define OPUS_SAMPLING_RATE 48000
 #define OPUS_FRAME_SIZE (OPUS_SAMPLING_RATE * 60 / 1000) /* 2880 samples: 60ms at 48kHz */
 #define OPUS_CHANNELS 2
+#define OPUS_PRE_SKIP 312 /* samples: delay of the encoder at 48kHz */
 #define OPUS_PACKET_MINSIZE 64
 
 #define TONIEFILE_FRAME_SIZE 4096
@@ -213,7 +214,7 @@ taf_encoder_t *taf_encoder_create(uint32_t audio_id, int bitrate) {
         'O', 'p', 'u', 's', 'H', 'e', 'a', 'd',  // "OpusHead"
         1,                                         // Version
         OPUS_CHANNELS,                             // Channel count
-        0x38, 0x01,                                // Pre-skip
+        OPUS_PRE_SKIP & 0xFF, OPUS_PRE_SKIP >> 8,  // Pre-skip
         OPUS_SAMPLING_RATE & 0xFF, OPUS_SAMPLING_RATE >> 8, 0x00, 0x00,  // Sample rate
         0, 0,                                      // Output gain
         0                                          // Channel mapping family
@@ -442,6 +443,18 @@ int taf_encoder_finalize(taf_encoder_t *ctx) {
         return -1;
     }
     
+    // Encode the audio of the last, incomplete frame, filled up with silence. The encoder delays the audio by
+    // the pre-skip, so this can take one frame more.
+    if (ctx->ogg_granule_position > 0 || ctx->audio_frame_used > 0) {
+        int16_t silence[OPUS_FRAME_SIZE * OPUS_CHANNELS] = {0};
+        int frames = (ctx->audio_frame_used + OPUS_PRE_SKIP + OPUS_FRAME_SIZE - 1) / OPUS_FRAME_SIZE;
+        for (; frames > 0; frames--) {
+            if (taf_encoder_encode(ctx, silence, OPUS_FRAME_SIZE - ctx->audio_frame_used) != 0) {
+                return -1;
+            }
+        }
+    }
+
     // Flush any remaining OGG pages
     ogg_page og;
     while (ogg_stream_flush(&ctx->os, &og)) {

@@ -1,13 +1,15 @@
 
 #include "error_text.h"
+#include <ctype.h>
 #include <sys/types.h>
 #include <time.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <ctype.h>
+#include <stdlib.h>
+#include <errno.h>
 
 #include "path.h"
 #include "path_ext.h"
@@ -31,7 +33,9 @@
 #include "cache.h"
 #include "libraryMeta.h"
 #include "mutex_manager.h"
+#include "ogg_track.h"
 #include "zip_writer.h"
+#include "toniebox_state.h"
 
 error_t parsePostData(HttpConnection *connection, char_t *post_data, size_t buffer_size)
 {
@@ -292,8 +296,8 @@ error_t handleApiAssignUnknown(HttpConnection *connection, const char_t *uri, co
     return httpOkResponse(connection);
 }
 
-/* "0=On|1=Off" -> "values": [{"value": 0, "label": "On"}, ...] */
-static void settings_add_values_json(cJSON *jsonEntry, const char *values)
+/* "0=On|1=Off" -> "values": [{"value": 0, "label": "On"}, ...], without the values above max */
+static void settings_add_values_json(cJSON *jsonEntry, const char *values, uint32_t max)
 {
     cJSON *jsonValues = cJSON_AddArrayToObject(jsonEntry, "values");
     char *list = osAllocMem(osStrlen(values) + 1);
@@ -312,7 +316,7 @@ static void settings_add_values_json(cJSON *jsonEntry, const char *values)
             *next++ = '\0';
         }
         char *sep = osStrchr(item, '=');
-        if (sep != NULL)
+        if (sep != NULL && strtoul(item, NULL, 10) <= max)
         {
             *sep = '\0';
             cJSON *jsonValue = cJSON_CreateObject();
@@ -406,10 +410,11 @@ error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const c
             cJSON_AddNumberToObject(jsonEntry, "value", settings_get_unsigned_ovl(opt->option_name, overlay));
             cJSON_AddNumberToObject(jsonEntry, "valueInit", opt->init.unsigned_value);
             cJSON_AddNumberToObject(jsonEntry, "min", opt->min.unsigned_value);
-            cJSON_AddNumberToObject(jsonEntry, "max", opt->max.unsigned_value);
+            uint32_t max = settings_get_unsigned_max(opt, get_settings_ovl(overlay));
+            cJSON_AddNumberToObject(jsonEntry, "max", max);
             if (opt->values != NULL)
             {
-                settings_add_values_json(jsonEntry, opt->values);
+                settings_add_values_json(jsonEntry, opt->values, max);
             }
             break;
         case TYPE_SIGNED:
@@ -478,6 +483,24 @@ error_t handleApiGetBoxes(HttpConnection *connection, const char_t *uri, const c
         cJSON_AddStringToObject(jsonEntry, "boxModel", settings->boxModel); // TODO add color name + url
         cJSON_AddNumberToObject(jsonEntry, "boxVersion", settings->boxVersion);
 
+        /* only boxes that send their log (RTNL) tell about it */
+        toniebox_state_tag_t tag = get_toniebox_state_id(i)->tag;
+        if (tag.placed)
+        {
+            char ruid[17];
+            for (size_t pos = 0; pos < 8; pos++)
+            {
+                osSprintf(&ruid[2 * pos], "%02x", (unsigned int)((tag.uid >> (8 * pos)) & 0xFF));
+            }
+            cJSON *jsonTag = cJSON_AddObjectToObject(jsonEntry, "currentTag");
+            cJSON_AddStringToObject(jsonTag, "ruid", ruid);
+            cJSON_AddBoolToObject(jsonTag, "valid", tag.valid);
+        }
+        else
+        {
+            cJSON_AddNullToObject(jsonEntry, "currentTag");
+        }
+
         cJSON_AddItemToArray(jsonArray, jsonEntry);
     }
 
@@ -495,6 +518,7 @@ error_t handleApiTrigger(HttpConnection *connection, const char_t *uri, const ch
 {
     const char *item = &uri[5];
     char response[256];
+    bool saved = true;
 
     osSprintf(response, "FAILED");
 
@@ -521,11 +545,12 @@ error_t handleApiTrigger(HttpConnection *connection, const char_t *uri, const ch
     else if (!strcmp(item, "triggerWriteConfig"))
     {
         TRACE_INFO("Triggered WriteConfig\r\n");
-        osSprintf(response, "OK");
-        settings_save();
+        saved = (settings_save() == NO_ERROR);
+        osSprintf(response, saved ? "OK" : "ERROR");
     }
 
     httpInitResponseHeader(connection);
+    connection->response.statusCode = saved ? 200 : 500;
     connection->response.contentType = "text/plain";
     connection->response.contentLength = osStrlen(response);
 
@@ -2289,14 +2314,7 @@ static error_t handleApiContentTrackExport(HttpConnection *connection, const cha
             error = ERROR_FAILURE;
             break;
         }
-        if (chapter > 0)
-        {
-            error = fsCopyFileRange(src, 4096, 4096 + 512, dst);
-        }
-        if (error == NO_ERROR)
-        {
-            error = fsCopyFileRange(src, start_off, end_off, dst);
-        }
+        error = oggTrackExport(src, start_off, end_off, dst);
         fclose(dst);
         if (error != NO_ERROR)
         {
@@ -2658,7 +2676,12 @@ error_t handleApiContentDownload(HttpConnection *connection, const char_t *uri, 
     }
     else
     {
-        osMemcpy(connection->private.authentication_token, contentJson.cloud_auth, contentJson.cloud_auth_len);
+        /* the length comes from the json file; without a valid token, do not send the one of an earlier request */
+        osMemset(connection->private.authentication_token, 0, sizeof(connection->private.authentication_token));
+        if (contentJson.cloud_auth != NULL && contentJson.cloud_auth_len == sizeof(connection->private.authentication_token))
+        {
+            osMemcpy(connection->private.authentication_token, contentJson.cloud_auth, contentJson.cloud_auth_len);
+        }
         osSprintf((char *)uri, "/v2/content/%s", ruid);
         error = handleCloudContent(connection, uri, queryString, client_ctx, false, forceCloud);
     }
@@ -2697,7 +2720,10 @@ error_t taf_encode_start(void *in_ctx, const char *name, const char *filename)
     else
     {
         TRACE_INFO("[TAF]   new chapter for %s\r\n", name);
-        toniefile_new_chapter(ctx->taf);
+        if (toniefile_new_chapter(ctx->taf) != NO_ERROR)
+        {
+            TRACE_WARNING("[TAF]   more than %d tracks, %s continues the last track\r\n", TONIEFILE_MAX_TRACKS, name);
+        }
     }
 
     return NO_ERROR;
@@ -2756,6 +2782,69 @@ error_t taf_encode_end(void *in_ctx)
     return NO_ERROR;
 }
 
+/* "<source index>:<seconds>", the seconds with up to three decimals and more than 0. Digits only, like
+   join: no sign, no blanks, no exponent. */
+static bool encode_parse_split(const char *value, size_t source_len, toniefile_cut_t *cut)
+{
+    const char *p = value;
+    uint64_t source = 0;
+    uint64_t seconds = 0;
+    uint64_t millis = 0;
+    size_t digits = 0;
+
+    for (; isdigit((unsigned char)*p); p++, digits++)
+    {
+        source = source * 10 + (uint64_t)(*p - '0');
+        if (digits >= 9)
+        {
+            return false;
+        }
+    }
+    if (digits == 0 || *p != ':' || source >= source_len)
+    {
+        return false;
+    }
+    p++;
+    for (digits = 0; isdigit((unsigned char)*p); p++, digits++)
+    {
+        seconds = seconds * 10 + (uint64_t)(*p - '0');
+        /* 9 digits are more than 30 years, and keep the sample count far from an overflow */
+        if (digits >= 9)
+        {
+            return false;
+        }
+    }
+    if (digits == 0)
+    {
+        return false;
+    }
+    if (*p == '.')
+    {
+        p++;
+        uint64_t scale = 100;
+        for (digits = 0; isdigit((unsigned char)*p); p++, digits++)
+        {
+            if (digits >= 3)
+            {
+                return false;
+            }
+            millis += (uint64_t)(*p - '0') * scale;
+            scale /= 10;
+        }
+        if (digits == 0)
+        {
+            return false;
+        }
+    }
+    if (*p != '\0' || (seconds == 0 && millis == 0))
+    {
+        return false;
+    }
+    cut->source = (size_t)source;
+    cut->sample = seconds * OPUS_SAMPLING_RATE + millis * OPUS_SAMPLING_RATE / 1000;
+    return true;
+}
+
 error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char overlay[16];
@@ -2768,6 +2857,32 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
 
     char_t post_data[POST_BUFFER_SIZE];
     error_t error = parsePostData(connection, post_data, POST_BUFFER_SIZE);
+    if (error == ERROR_BUFFER_OVERFLOW)
+    {
+        /* many long source paths do not fit, say so instead of failing without a reason */
+        char_t too_large[96];
+        osSnprintf(too_large, sizeof(too_large), "Request too large, at most %d bytes of request body\r\n", POST_BUFFER_SIZE - 1);
+        TRACE_ERROR("%s", too_large);
+        /* read the body before answering: closing a socket with unread data sends a
+           TCP reset, and the client may lose the answer. Bounded in size and, checked between reads, in time;
+           beyond that we just close. */
+        size_t body_left = connection->request.byteCount;
+        time_t drain_until = time(NULL) + 10;
+        while (body_left > 0 && body_left <= 1024 * 1024 && time(NULL) < drain_until)
+        {
+            size_t got = 0;
+            size_t chunk = body_left < POST_BUFFER_SIZE ? body_left : POST_BUFFER_SIZE;
+            if (httpReceive(connection, post_data, chunk, &got, 0x00) != NO_ERROR || got == 0)
+            {
+                break;
+            }
+            body_left -= got;
+        }
+        httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(too_large));
+        connection->response.statusCode = 413;
+        connection->response.keepAlive = false; /* the body may be partly unread, do not parse it as the next request */
+        return httpWriteResponseString(connection, too_large, false);
+    }
     if (error != NO_ERROR)
     {
         TRACE_ERROR("parsePostData failed with error %s\r\n", error2text(error));
@@ -2798,16 +2913,15 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
     }
     else
     {
-        /* ~405 KB; keep it off the request-thread stack (ffmpeg_convert takes
-           char[99][PATH_LEN], which a char (*)[PATH_LEN] decays to). */
-        char(*multisource)[PATH_LEN] = osAllocMem(sizeof(char[99][PATH_LEN]));
+        /* ~1 MB with PATH_MAX 4096; keep it off the request-thread stack */
+        char(*multisource)[PATH_LEN] = osAllocMem(sizeof(char[TONIEFILE_MAX_SOURCES][PATH_LEN]));
         if (multisource == NULL)
         {
             osFreeMem(targetAbsolute);
             return ERROR_OUT_OF_MEMORY;
         }
 
-        while (multisource_size < 99 &&
+        while (multisource_size < TONIEFILE_MAX_SOURCES &&
                queryGetMulti(post_data, "source", source, sizeof(source), multisource_size))
         {
             sanitizePath(source, false);
@@ -2838,9 +2952,106 @@ error_t handleApiEncodeFile(HttpConnection *connection, const char_t *uri, const
             return ERROR_INVALID_REQUEST;
         }
 
-        TRACE_INFO("Encode %" PRIuSIZE " files to %s\r\n", multisource_size, targetAbsolute);
+        /* join=<n> (repeatable): source n continues the track of source n-1 */
+        bool_t join[TONIEFILE_MAX_SOURCES];
+        osMemset(join, 0, sizeof(join));
+        size_t tracks = multisource_size;
+        bool_t refused = false;
+        char join_value[32];
+
+        size_t source_count = queryCount(post_data, "source");
+        size_t join_count = queryCount(post_data, "join");
+        if (source_count > TONIEFILE_MAX_SOURCES)
+        {
+            osSnprintf(message, sizeof(message), "Too many sources, at most %d\r\n", TONIEFILE_MAX_SOURCES);
+            refused = true;
+        }
+        else if (source_count != multisource_size)
+        {
+            /* the loop above stopped at a value that does not fit, do not drop the rest */
+            osSnprintf(message, sizeof(message), "The path of source %" PRIuSIZE " is too long\r\n", multisource_size);
+            refused = true;
+        }
+        for (size_t i = 0; !refused && i < join_count; i++)
+        {
+            if (!queryGetMulti(post_data, "join", join_value, sizeof(join_value), i))
+            {
+                osSnprintf(message, sizeof(message), "Invalid join, the value is too long\r\n");
+                refused = true;
+                break;
+            }
+            char *end = join_value; /* stays here if no digit was parsed, which marks it invalid */
+            /* digits only: strtoul would also take leading blanks and a sign */
+            unsigned long index = isdigit((unsigned char)join_value[0]) ? strtoul(join_value, &end, 10) : 0;
+            if (multisource_size < 2)
+            {
+                osSnprintf(message, sizeof(message), "Joining needs at least two sources\r\n");
+                refused = true;
+            }
+            else if (end == join_value || *end != '\0' || index == 0 || index >= multisource_size)
+            {
+                osSnprintf(message, sizeof(message), "Invalid join '%.31s', must be a source index from 1 to %" PRIuSIZE "\r\n", join_value, multisource_size - 1);
+                refused = true;
+            }
+            else if (!join[index])
+            {
+                join[index] = true;
+                tracks--;
+            }
+        }
+        /* split=<n>:<seconds> (repeatable): a new track starts that many seconds into source n */
+        toniefile_cut_t cuts[TONIEFILE_MAX_TRACKS];
+        size_t cuts_len = 0;
+        size_t split_count = queryCount(post_data, "split");
+        char split_value[48];
+        for (size_t i = 0; !refused && i < split_count; i++)
+        {
+            toniefile_cut_t cut;
+            split_value[0] = '\0';
+            if (!queryGetMulti(post_data, "split", split_value, sizeof(split_value), i) || !encode_parse_split(split_value, multisource_size, &cut))
+            {
+                osSnprintf(message, sizeof(message), "Invalid split '%.47s', must be <source index from 0 to %" PRIuSIZE ">:<seconds, more than 0>\r\n", split_value, multisource_size - 1);
+                refused = true;
+                break;
+            }
+            /* keep them sorted by source and position, the same one counts once */
+            size_t pos = 0;
+            while (pos < cuts_len && (cuts[pos].source < cut.source || (cuts[pos].source == cut.source && cuts[pos].sample < cut.sample)))
+            {
+                pos++;
+            }
+            if (pos < cuts_len && cuts[pos].source == cut.source && cuts[pos].sample == cut.sample)
+            {
+                continue;
+            }
+            tracks++;
+            if (cuts_len >= TONIEFILE_MAX_TRACKS)
+            {
+                /* more splits than tracks a box plays, refused below */
+                continue;
+            }
+            osMemmove(&cuts[pos + 1], &cuts[pos], (cuts_len - pos) * sizeof(cuts[0]));
+            cuts[pos] = cut;
+            cuts_len++;
+        }
+        if (!refused && tracks > TONIEFILE_MAX_TRACKS)
+        {
+            osSnprintf(message, sizeof(message), "%" PRIuSIZE " tracks, a Toniebox plays at most %d. Join sources to combine tracks.\r\n", tracks, TONIEFILE_MAX_TRACKS);
+            refused = true;
+        }
+        if (refused)
+        {
+            TRACE_ERROR("%s", message);
+            osFreeMem(targetAbsolute);
+            osFreeMem(multisource);
+            httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
+            connection->response.statusCode = 400;
+            return httpWriteResponseString(connection, message, false);
+        }
+
+        TRACE_INFO("Encode %" PRIuSIZE " files as %" PRIuSIZE " tracks to %s\r\n", multisource_size, tracks, targetAbsolute);
         size_t current_source = 0;
-        error = ffmpeg_convert(multisource, multisource_size, &current_source, targetAbsolute, 0);
+        error = ffmpeg_convert(multisource, multisource_size, join, cuts, cuts_len, &current_source, targetAbsolute, 0);
         osFreeMem(targetAbsolute);
         osFreeMem(multisource);
         if (error != NO_ERROR)
@@ -3172,9 +3383,10 @@ error_t handleApiDirectoryDelete(HttpConnection *connection, const char_t *uri, 
 
     if (err != NO_ERROR)
     {
+        const char *reason = strerror(errno);
         statusCode = 500;
-        osSnprintf(message, sizeof(message), "Error deleting directory '%s', error %s", path, error2text(err));
-        TRACE_ERROR("Error deleting directory '%s' -> '%s', error %s\r\n", path, pathAbsolute, error2text(err));
+        osSnprintf(message, sizeof(message), "Error deleting directory '%s': %s", path, reason);
+        TRACE_ERROR("Error deleting directory '%s' -> '%s': %s\r\n", path, pathAbsolute, reason);
     }
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
     connection->response.statusCode = statusCode;
@@ -3221,9 +3433,10 @@ error_t handleApiFileDelete(HttpConnection *connection, const char_t *uri, const
 
     if (err != NO_ERROR)
     {
+        const char *reason = strerror(errno);
         statusCode = 500;
-        osSnprintf(message, sizeof(message), "Error deleting file '%s', error %s", path, error2text(err));
-        TRACE_ERROR("Error deleting file '%s' -> '%s', error %s\r\n", path, pathAbsolute, error2text(err));
+        osSnprintf(message, sizeof(message), "Error deleting '%s': %s", path, reason);
+        TRACE_ERROR("Error deleting '%s' -> '%s': %s\r\n", path, pathAbsolute, reason);
     }
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
     connection->response.statusCode = statusCode;
@@ -4259,7 +4472,7 @@ static error_t saveToniesCustomJsonRoot(const char *configDir, cJSON *root, char
     cleanupToniesCustomJsonBackups(configDir, TONIES_CUSTOM_JSON_FILE, getToniesCustomJsonBackupKeepCount());
 
     error_t fileError = NO_ERROR;
-    FsFile *file = fsOpenFile(tmpPath, FS_FILE_MODE_WRITE | FS_FILE_MODE_TRUNC);
+    FsFile *file = fsOpenFile(tmpPath, FS_FILE_MODE_WRITE | FS_FILE_MODE_CREATE | FS_FILE_MODE_TRUNC);
     if (file == NULL)
     {
         fileError = ERROR_FILE_OPENING_FAILED;
@@ -4614,8 +4827,9 @@ static error_t updateContentJsonFilesForRename(const char *fromModel, const char
             }
 
             contentJson_t contentJson = {0};
-            error_t loadErr = load_content_json(contentPath, &contentJson, false, settings);
-            if (loadErr == NO_ERROR && contentJson._valid && contentJson.tonie_model != NULL)
+            /* also a json of an older version, it is saved as the current one */
+            load_content_json(contentPath, &contentJson, false, settings);
+            if (contentJson.tonie_model != NULL)
             {
                 if (osStrlen(contentJson.tonie_model) > 0 && osStrcasecmp(contentJson.tonie_model, fromModel) == 0)
                 {
@@ -4934,6 +5148,32 @@ error_t handleApiTonieboxCustomJson(HttpConnection *connection, const char_t *ur
     return err;
 }
 
+/* Sends the picture of a tonie from this server. A script in the web UI cannot read it from its original
+   URL, the picture hosts do not allow that (CORS). Only for pictures of the tonies JSONs, so it is no open proxy. */
+error_t handleApiToniePicture(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    char url[HTTP_SERVER_QUERY_STRING_MAX_LEN + 1];
+    if (!queryGet(queryString, "url", url, sizeof(url)) || osStrncmp(url, "http", 4) != 0)
+    {
+        return ERROR_NOT_FOUND;
+    }
+
+    cache_entry_t *entry = cache_fetch_by_url(url);
+    if (entry == NULL && tonies_hasPicture(url))
+    {
+        entry = cache_add(url);
+        if (entry != NULL)
+        {
+            cache_fetch_entry(entry);
+        }
+    }
+    if (entry == NULL || !entry->exists)
+    {
+        return ERROR_NOT_FOUND;
+    }
+    return httpExtSendResponseUnsafe(connection, entry->cached_url, entry->file_path);
+}
+
 error_t handleApiToniesJsonSearch(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     char searchModel[256];
@@ -5139,6 +5379,19 @@ bool isHexString(const char *buf, size_t maxLen)
     return isHex;
 }
 
+/* the box read an auth from the tag; the memory of custom tags is empty, their auth is all zero */
+static bool isOriginalTonie(const contentJson_t *json)
+{
+    for (size_t i = 0; i < json->cloud_auth_len; i++)
+    {
+        if (json->cloud_auth[i] != 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client_ctx_t *client_ctx)
 {
     error_t error = NO_ERROR;
@@ -5194,6 +5447,11 @@ error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client
             cJSON_AddBoolToObject(jsonEntry, "live", tafInfo->json.live);
             cJSON_AddBoolToObject(jsonEntry, "nocloud", tafInfo->json.nocloud);
             cJSON_AddBoolToObject(jsonEntry, "hasCloudAuth", tafInfo->json._has_cloud_auth && !tafInfo->json.cloud_override);
+            /* unknown without the auth of the tag itself */
+            if (tafInfo->json._has_cloud_auth && !tafInfo->json.cloud_override)
+            {
+                cJSON_AddBoolToObject(jsonEntry, "isOriginalTonie", isOriginalTonie(&tafInfo->json));
+            }
             cJSON_AddBoolToObject(jsonEntry, "hide", tafInfo->json.hide);
             cJSON_AddBoolToObject(jsonEntry, "claimed", tafInfo->json.claimed);
             cJSON_AddStringToObject(jsonEntry, "source", tafInfo->json.source);
@@ -5487,6 +5745,7 @@ error_t handleDeleteOverlay(HttpConnection *connection, const char_t *uri, const
         return ERROR_FAILURE;
     }
     settings_t *settings = get_settings_cn(overlay);
+    uint8_t overlay_id = settings->internal.overlayNumber;
     settings->internal.config_used = false;
     if (settings_save() != NO_ERROR)
     {
@@ -5497,6 +5756,7 @@ error_t handleDeleteOverlay(HttpConnection *connection, const char_t *uri, const
     /* The slot still carries the box's name and values; loading the saved files clears it, so the box
        starts over on its next connection. */
     settings_load();
+    tbs_box_removed(overlay_id);
     TRACE_INFO("Removed overlay %s\n", overlay);
 
     return httpOkResponse(connection);
@@ -5541,33 +5801,167 @@ error_t handleApiCacheStats(HttpConnection *connection, const char_t *uri, const
 error_t handleApiPluginsGet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     cJSON *pluginNames = cJSON_CreateArray();
-    cJSON_AddItemToObject(cJSON_CreateObject(), "plugins", pluginNames);
+    /* no folder, no plugins: an error without a response only drops the connection */
     FsDir *dir = fsOpenDir(client_ctx->settings->internal.pluginsdirfull);
     if (dir)
     {
-        while (true)
+        FsDirEntry entry;
+        while (fsReadDir(dir, &entry) == NO_ERROR)
         {
-            FsDirEntry entry;
-            if (fsReadDir(dir, &entry) != NO_ERROR)
-            {
-                fsCloseDir(dir);
-                break;
-            }
             if (osStrcmp(entry.name, ".") == 0 || osStrcmp(entry.name, "..") == 0)
             {
                 continue;
             }
             if ((entry.attributes & FS_FILE_ATTR_DIRECTORY) == FS_FILE_ATTR_DIRECTORY)
             {
-                cJSON *pluginName = cJSON_CreateString(entry.name);
-                cJSON_AddItemToArray(pluginNames, pluginName);
+                cJSON_AddItemToArray(pluginNames, cJSON_CreateString(entry.name));
             }
         }
-
-        char *pluginJson = cJSON_Print(pluginNames);
-        httpPrepareHeader(connection, "application/json; charset=utf-8", osStrlen(pluginJson));
-        cJSON_Delete(pluginNames);
-        return httpWriteResponseString(connection, pluginJson, true);
+        fsCloseDir(dir);
     }
-    return ERROR_FAILURE;
+
+    char *pluginJson = cJSON_Print(pluginNames);
+    cJSON_Delete(pluginNames);
+    httpPrepareHeader(connection, "application/json; charset=utf-8", osStrlen(pluginJson));
+    return httpWriteResponseString(connection, pluginJson, true);
+}
+
+#define API_JSON_STORE_PATH "/api/jsonStore/"
+#define JSON_STORE_DIR "jsonStore"
+#define JSON_STORE_NAME_MAX 64
+
+/* File of the document named in the URL, NULL if the name is not allowed. Only letters, digits, '-', '_' and '.'
+   (not as the first one), so a name never leads out of the directory. */
+static char *getJsonStorePath(const char_t *uri)
+{
+    const char *name = &uri[osStrlen(API_JSON_STORE_PATH)];
+    size_t length = osStrlen(name);
+
+    if (length == 0 || length > JSON_STORE_NAME_MAX || name[0] == '.')
+    {
+        return NULL;
+    }
+    for (size_t i = 0; i < length; i++)
+    {
+        if (!isalnum((unsigned char)name[i]) && osStrchr("-_.", name[i]) == NULL)
+        {
+            return NULL;
+        }
+    }
+    return custom_asprintf("%s%c%s%c%s.json", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, JSON_STORE_DIR, PATH_SEPARATOR, name);
+}
+
+error_t handleApiJsonStoreGet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    (void)queryString;
+    (void)client_ctx;
+
+    char *path = getJsonStorePath(uri);
+    if (path == NULL)
+    {
+        return writeApiStatusText(connection, 400, "Invalid name");
+    }
+
+    char *data = NULL;
+    size_t length = 0;
+    uint32_t size = 0;
+    error_t error = NO_ERROR;
+
+    mutex_lock(MUTEX_JSON_STORE);
+    bool exists = fsFileExists(path);
+    if (exists)
+    {
+        FsFile *file = NULL;
+        error = fsGetFileSize(path, &size);
+        if (error == NO_ERROR)
+        {
+            data = osAllocMem(size + 1);
+            file = fsOpenFile(path, FS_FILE_MODE_READ);
+            error = (data != NULL && file != NULL) ? NO_ERROR : ERROR_FAILURE;
+        }
+        while (error == NO_ERROR && length < size)
+        {
+            size_t read = 0;
+            error = fsReadFile(file, data + length, size - length, &read);
+            length += read;
+        }
+        if (file != NULL)
+        {
+            fsCloseFile(file);
+        }
+    }
+    mutex_unlock(MUTEX_JSON_STORE);
+    osFreeMem(path);
+
+    if (!exists)
+    {
+        return writeApiStatusText(connection, 404, "Not found");
+    }
+    if (error != NO_ERROR)
+    {
+        osFreeMem(data);
+        return writeApiStatusText(connection, 500, "Could not read the document");
+    }
+    data[length] = '\0';
+    httpPrepareHeader(connection, "application/json; charset=utf-8", length);
+    return httpWriteResponse(connection, data, length, true);
+}
+
+error_t handleApiJsonStoreSet(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
+{
+    (void)queryString;
+    (void)client_ctx;
+
+    char message[256];
+    cJSON *json = NULL;
+    if (parseJsonRequestBody(connection, &json, message, sizeof(message)) != NO_ERROR)
+    {
+        return writeApiStatusText(connection, 400, message);
+    }
+
+    char *path = getJsonStorePath(uri);
+    if (path == NULL)
+    {
+        cJSON_Delete(json);
+        return writeApiStatusText(connection, 400, "Invalid name");
+    }
+
+    error_t error = NO_ERROR;
+    bool remove = cJSON_IsNull(json);
+    char *data = cJSON_PrintUnformatted(json);
+    char *dir = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, JSON_STORE_DIR);
+    cJSON_Delete(json);
+
+    mutex_lock(MUTEX_JSON_STORE);
+    if (remove)
+    {
+        error = fsFileExists(path) ? fsDeleteFile(path) : NO_ERROR;
+    }
+    else if (data == NULL)
+    {
+        error = ERROR_OUT_OF_MEMORY;
+    }
+    else
+    {
+        if (!fsDirExists(dir))
+        {
+            error = fsCreateDir(dir);
+        }
+        if (error == NO_ERROR)
+        {
+            /* the old document stays until the new one is complete */
+            error = fsReplaceFile(path, data, osStrlen(data));
+        }
+    }
+    mutex_unlock(MUTEX_JSON_STORE);
+
+    if (error != NO_ERROR)
+    {
+        TRACE_ERROR("Could not save %s, error %s\r\n", path, error2text(error));
+    }
+    osFreeMem(dir);
+    osFreeMem(path);
+    osFreeMem(data);
+
+    return (error == NO_ERROR) ? writeApiStatusText(connection, 200, "OK") : writeApiStatusText(connection, 500, "Could not save the document");
 }

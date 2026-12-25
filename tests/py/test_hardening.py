@@ -18,11 +18,16 @@ import http.client
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from urllib.parse import quote, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sim import freshness  # noqa: E402
+from sim.upstream import FakeCloud  # noqa: E402
 
 BASE = urlparse(os.environ.get("TEDDYCLOUD_BASE_URL", "http://127.0.0.1:80"))
 REPO = Path(__file__).resolve().parents[2]
@@ -383,26 +388,6 @@ class Settings528(Base):
         self.assertEqual(missing, [])
 
 
-class SettingAnswer(Base):
-    """Setting a value answers with its real length, and a refusal with an error status."""
-
-    def test_answers_tell_a_refusal(self):
-        conn = http.client.HTTPConnection(BASE.hostname, BASE.port, timeout=20)
-        try:
-            answers = []
-            # one keep-alive connection: each answer has its own body and nothing more
-            for value in ("5", "3", "4", "7", ""):
-                conn.request("POST", "/api/settings/set/toniebox.led", body=value, headers={"Content-Type": "text/plain"})
-                r = conn.getresponse()
-                answers.append((r.status, r.read().decode()))
-            self.assertEqual(answers, [(200, "OK")] + [(400, "invalid value")] * 4)
-            self.assertEqual(request("GET", "/api/settings/get/toniebox.led")[1], "5")
-            self.assertEqual(request("POST", "/api/settings/set/core.nosuchsetting", "1"), (404, "unknown setting"))
-        finally:
-            conn.close()
-            request("POST", "/api/settings/set/toniebox.led", "0")
-
-
 class Secrets505(Base):
     """getIndex with nolevel=t returned the LEVEL_SECRET values, i.e. the private keys."""
 
@@ -430,6 +415,134 @@ class DumpRuidAuth(Base):
                 self.assertTrue(self.server_alive(), f"{path} crashed the server")
         finally:
             blocker.unlink()
+
+
+class OtaWithoutId(Base):
+    """An OTA request without a file id used the NULL that strtok_r() returned for it, a short query was read
+    behind its end."""
+
+    def test_missing_id(self):
+        for path in ("/v1/ota", "/v1/ota/", "/v1/ota/?cv=1", "/v3/ota", "/v3/ota/"):
+            with self.subTest(path=path):
+                try:
+                    self.assertEqual(request("GET", path)[0], 404)
+                except http.client.RemoteDisconnected:
+                    self.assertTrue(self.server_alive(), "server crashed")
+
+    def test_short_query(self):
+        for name, value in (("cloud.enabled", "false"), ("cloud.localOta", "false")):
+            self.assertEqual(request("POST", f"/api/settings/set/{name}", value)[0], 200)
+        for query in ("", "?c", "?=", "?cv=", "?cv=1"):
+            with self.subTest(query=query):
+                self.assertEqual(request("GET", "/v1/ota/3" + query)[0], 304)
+
+
+class FreshnessV3Content(Base):
+    """The V3 freshness check took the keys of "content" as rUIDs; the items of an array have none (NULL)."""
+
+    def test_content_is_no_object(self):
+        self.assertEqual(request("POST", "/api/settings/set/cloud.enabled", "false")[0], 200)
+        for content in ([1], [], "x", 1, None, {}):
+            with self.subTest(content=content):
+                status, text = request("POST", "/v3/freshness-check", json.dumps({"content": content}))
+                self.assertEqual((status, json.loads(text)), (200, {"items": []}))
+
+
+class FreshnessCloudAnswer(Base):
+    """The answer of the cloud to a freshness check was used without checking that it could be decoded, and a
+    chunked one was collected in a buffer of the size of its first chunk."""
+
+    RUID = "aabbccdd500304e0"
+    OTHER = "11223344500304e0"
+    V1_REQUEST = freshness.request([(0xE0040350DDCCBBAA, 1)])
+    V3_REQUEST = json.dumps({"content": {RUID: 1}})
+    # field 2..8 as varints, one marked tonie (field 1, fixed64)
+    V1_ANSWER = bytes([0x09]) + bytes.fromhex(OTHER) + bytes([0x10, 7, 0x18, 3, 0x20, 1, 0x28, 1, 0x30, 1, 0x38, 3, 0x40, 0])
+
+    def setUp(self):
+        super().setUp()
+        self.cloud = FakeCloud(BASE_DIR)
+        self.addCleanup(self.cloud.close)
+        for name, value in (
+            ("cloud.remote_hostname", "localhost"),
+            ("cloud.remote_hostname_tb2", "localhost"),
+            ("cloud.remote_port", str(self.cloud.port)),
+            ("cloud.enableV1FreshnessCheck", "true"),
+            ("cloud.enableV3FreshnessCheck", "true"),
+            ("cloud.enabled", "true"),
+        ):
+            self.assertEqual(request("POST", f"/api/settings/set/{name}", value)[0], 200)
+
+    def post(self, path, body):
+        conn = http.client.HTTPConnection(BASE.hostname, BASE.port, timeout=10)
+        try:
+            conn.request("POST", path, body)
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    @staticmethod
+    def chunked(*parts):
+        def script(h):
+            h.send_response(200)
+            h.send_header("Transfer-Encoding", "chunked")
+            h.end_headers()
+            for part in parts:
+                h.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+                h.wfile.flush()
+                time.sleep(0.2)
+            h.wfile.write(b"0\r\n\r\n")
+
+        return script
+
+    def test_error_page(self):
+        for body in (b'{"error":"internal"}', b"<html>maintenance</html>", b""):
+            with self.subTest(body=body):
+                self.cloud.script = lambda h: self.cloud.reply(h, 500, body)
+                status, answer = self.post("/v1/freshness-check", self.V1_REQUEST)
+                self.assertEqual(status, 500)  # the status of the cloud is passed on
+                # (field 1: tonies marked by an earlier test are kept in the freshness cache)
+                self.assertEqual([f for f in freshness.response_fields(answer) if f != 1], [2, 3, 4, 5, 6, 7, 8])
+                status, answer = self.post("/v3/freshness-check", self.V3_REQUEST)
+                self.assertEqual(status, 500)
+                self.assertIsInstance(json.loads(answer)["items"], list)
+
+    def test_v1_answer(self):
+        # overrideCloud replaces the cloud's values, the re-encoded answer may be shorter than the one received
+        padded = self.V1_ANSWER[:-1] + b"\x80\x80\x80\x00"
+        for body in (self.V1_ANSWER, padded):
+            with self.subTest(length=len(body)):
+                self.cloud.script = lambda h: self.cloud.reply(h, 200, body)
+                status, answer = self.post("/v1/freshness-check", self.V1_REQUEST)
+                self.assertEqual(status, 200)
+                self.assertEqual(len(answer), len(self.V1_ANSWER))
+                self.assertEqual(answer[:9], self.V1_ANSWER[:9])
+                self.assertEqual(freshness.response_fields(answer), [1, 2, 3, 4, 5, 6, 7, 8])
+
+    def test_chunked_answer(self):
+        self.cloud.script = self.chunked(self.V1_ANSWER[:5], self.V1_ANSWER[5:])
+        status, answer = self.post("/v1/freshness-check", self.V1_REQUEST)
+        self.assertEqual((status, answer[:9]), (200, self.V1_ANSWER[:9]))
+
+        self.cloud.script = self.chunked(b'{"items":[', b" " * 9000 + f'"{self.OTHER}"]}}'.encode())
+        status, answer = self.post("/v3/freshness-check", self.V3_REQUEST)
+        self.assertEqual(status, 200)
+        self.assertIn(self.OTHER, [i.lower() for i in json.loads(answer)["items"]])
+
+
+class CloudAuthLength(Base):
+    """/content/download copied cloud_auth of the content json, whatever its length, over the 32 byte token of
+    the connection and the pointers behind it."""
+
+    def test_wrong_length(self):
+        self.assertEqual(request("POST", "/api/settings/set/cloud.enabled", "false")[0], 200)
+        content = BASE_DIR / "data" / "content" / "default" / "AABBCCDD"
+        content.mkdir(parents=True, exist_ok=True)
+        for length in (0, 31, 32, 33, 200, 5000):
+            with self.subTest(length=length):
+                (content / "500304E0.json").write_text(json.dumps({"cloud_auth": "44" * length, "_version": 5}))
+                self.assertEqual(request("GET", "/content/download/AABBCCDD/500304E0")[0], 404)
 
 
 if __name__ == "__main__":

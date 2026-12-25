@@ -239,12 +239,7 @@ static bool save_users_unlocked(void)
     bool ok = false;
     if (body != NULL)
     {
-        FsFile *file = fsOpenFile(path, FS_FILE_MODE_WRITE | FS_FILE_MODE_CREATE | FS_FILE_MODE_TRUNC);
-        if (file != NULL)
-        {
-            ok = (fsWriteFile(file, body, osStrlen(body)) == NO_ERROR);
-            fsCloseFile(file);
-        }
+        ok = (fsReplaceFile(path, body, osStrlen(body)) == NO_ERROR);
         osFreeMem(body);
     }
     osFreeMem(path);
@@ -468,6 +463,11 @@ static error_t send_json_status(HttpConnection *connection, uint_t status, cJSON
     }
     httpPrepareHeader(connection, "application/json; charset=utf-8", osStrlen(body));
     connection->response.statusCode = status;
+    /* a request body left unread would be taken for the start of the next request on this connection */
+    if (connection->request.chunkedEncoding ? !connection->request.lastChunk : connection->request.byteCount > 0)
+    {
+        connection->response.keepAlive = FALSE;
+    }
     if (token != NULL || clear_cookie)
     {
         set_session_cookie(connection, token, clear_cookie);

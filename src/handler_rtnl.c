@@ -385,12 +385,21 @@ void rtnlEvent(HttpConnection *connection, TonieRtnlRPC *rpc, client_ctx_t *clie
             {
                 item = tonies_byModel(tonieInfo->json.tonie_model);
             }
+            /* only the TAF knows it, 0 when the box plays something else (or a stream that is still written) */
+            uint32_t duration = 0;
             if (tonieInfo != NULL)
             {
+                if (tonieInfo->valid && tonieInfo->tafHeader->audio_id == audioId)
+                {
+                    duration = tonieInfo->additional.track_positions.length;
+                }
                 freeTonieInfo(tonieInfo);
             }
             sse_sendEvent("ContentAudioId", str_buf, true);
             mqtt_sendBoxEvent("ContentAudioId", str_buf, client_ctx);
+            osSprintf(str_buf, "%" PRIu32, duration);
+            sse_sendEvent("ContentDuration", str_buf, true);
+            mqtt_sendBoxEvent("ContentDuration", str_buf, client_ctx);
 
             if (item == NULL)
             {

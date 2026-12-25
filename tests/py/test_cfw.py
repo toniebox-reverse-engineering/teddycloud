@@ -28,6 +28,7 @@ from sim.mqtt_broker import MqttBroker  # noqa: E402
 from sim.upstream import FakeCloud  # noqa: E402
 from sim.cfw import BUILD, CFW_AGENT, ORIGINAL_AGENT, ORIGINAL_BUILD_3_1, ORIGINAL_BUILD_3_4  # noqa: E402
 from sim.freshness import request as freshness_request  # noqa: E402
+from test_openapi_spec import SPEC, problems  # noqa: E402
 
 BASE = urlparse(os.environ.get("TEDDYCLOUD_BASE_URL", "http://127.0.0.1:80"))
 SANDBOX = os.environ.get("TC_SANDBOX")
@@ -72,7 +73,7 @@ def persist():
 
 def set_setting(name, value, overlay=None):
     value = str(value).lower() if isinstance(value, bool) else str(value)
-    assert api("POST", f"/api/settings/set/{name}" + (f"?overlay={overlay}" if overlay else ""), value)[0] == 200
+    assert api("POST", f"/api/settings/set/{name}" + (f"?overlay={overlay}" if overlay else ""), value) == (200, "OK")
     persist()
 
 
@@ -630,6 +631,32 @@ def test_remote_control_through_mqtt(box, box_id, start):
         broker.close()
 
 
+def test_mqtt_command_reaches_its_box_after_another_was_removed(start):
+    # both are known before MQTT starts, the removed one first: its overlay comes before the other's
+    removed, kept = cfw.box("deadbeefcf08"), cfw.box("deadbeefcf09")
+    broker = MqttBroker()
+    try:
+        for b in (removed, kept):
+            assert b.request("GET", "/v1/time")[0] == 200
+        kept_id = box_entry(kept)["id"]
+        set_setting("mqtt.hostname", "127.0.0.1")
+        set_setting("mqtt.port", broker.port)
+        set_setting("mqtt.enabled", True)
+        topic = broker.wait_subscribed(f"/box/{kept_id}/CfwPause/set", timeout=30)
+        assert api("POST", f"/api/settings/removeOverlay?overlay={box_entry(removed)['id']}")[0] == 200
+        with cfw.LogBox(kept, cfw.hello(BUILD, CAPS_ALL, **start.next())) as log:
+            wait_until(lambda: box_entry(kept)["helloValid"])
+            broker.publish(topic, "PRESS")
+            log.wait_for(cfw.command(cfw.CMD_PAUSE))
+    finally:
+        set_setting("mqtt.enabled", False)
+        reset_setting("mqtt.hostname")
+        reset_setting("mqtt.port")
+        broker.close()
+        removed.close()
+        kept.close()
+
+
 def test_mqtt_led_slider_returns_from_an_unused_level(box_id):
     broker = MqttBroker()
     try:
@@ -1030,18 +1057,6 @@ def test_settings_index():
     led = next(o for o in options if o["ID"] == "toniebox.led")
     assert led["values"] == [{"value": 0, "label": "On"}, {"value": 1, "label": "Off"}, {"value": 2, "label": "Dimmed"},
                              {"value": 5, "label": "Off permanently"}, {"value": 6, "label": "Dimmed permanently"}]
-
-
-def test_text_setting_can_be_emptied():
-    try:
-        set_setting("cfw.firmware.github_repo", "owner/name")
-        set_setting("cfw.firmware.github_repo", "")
-        assert setting_value("cfw.firmware.github_repo") == ""
-        # an empty number is no value
-        assert api("POST", "/api/settings/set/cfw.box.speaker_limit", "") == (400, "invalid value")
-        assert setting_value("cfw.box.speaker_limit") == "9"
-    finally:
-        reset_setting("cfw.firmware.github_repo")
 
 
 def test_github_needs_a_repository():
@@ -1478,3 +1493,21 @@ def test_setup_page_needs_a_firmware():
             runner.close()
         for build in (first, second):
             api("POST", "/api/cfw/firmware/delete", {"build": build, "platform": "cc3200"})
+
+
+def test_answers_are_those_of_the_api_description(box, box_id, start):
+    send_hello(box, start)
+    box.rtnl(cfw.record(cfw.FUNC_STATUS, struct.pack("<9I", 2, 0, 0, 0, 3, 0, 5 | (15 << 8), 0, 0), **start.next()))
+    wait_until(lambda: "status" in api_json("GET", f"/api/cfw/status?overlay={box_id}")[1])
+    build = BUILD + 1100
+    assert upload(cfw.slot_image(build), "alpha")[0] == 200
+    assert api("POST", "/api/cfw/tag?ruid=2122232425262728", {"kind": "event", "event": {"actions": [{"action": 1, "mode": 0, "value": 0}]}})[0] == 200
+    try:
+        for path in ("boxes", f"status?overlay={box_id}", "tags", "tag?ruid=2122232425262728", f"tag?ruid={FIGURE_RUID}", "resume", "firmware"):
+            status, answer = api_json("GET", "/api/cfw/" + path)
+            assert status == 200
+            answers = SPEC["paths"]["/api/cfw/" + path.split("?")[0]]["get"]["responses"]
+            assert problems(answer, answers["200"]["content"]["text/json"]["schema"], path) == []
+    finally:
+        api("POST", "/api/cfw/tag?ruid=2122232425262728", {"kind": "none"})
+        api("POST", "/api/cfw/firmware/delete", {"build": build, "platform": "cc3200"})

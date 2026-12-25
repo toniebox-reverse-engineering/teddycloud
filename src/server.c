@@ -134,6 +134,9 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/auth/enabled", SERTY_WEB, &handleApiAuthEnabled},
     /* plugins API */
     {REQ_GET, "/api/plugins/get", SERTY_WEB, &handleApiPluginsGet},
+    /* JSON documents of the web UI and the plugins */
+    {REQ_GET, "/api/jsonStore/", SERTY_WEB, &handleApiJsonStoreGet},
+    {REQ_POST, "/api/jsonStore/", SERTY_WEB, &handleApiJsonStoreSet},
     /* custom API */
     {REQ_POST, "/api/fileDelete", SERTY_WEB, &handleApiFileDelete},
     {REQ_POST, "/api/fileMove", SERTY_WEB, &handleApiFileMove},
@@ -154,6 +157,7 @@ request_type_t request_paths[] = {
     {REQ_POST, "/api/fileSetListened", SERTY_WEB, &handleApiFileSetListened},
     {REQ_GET, "/api/fileIndex", SERTY_WEB, &handleApiFileIndex},
     {REQ_GET, "/api/stats", SERTY_WEB, &handleApiStats},
+    {REQ_GET, "/api/toniePicture", SERTY_WEB, &handleApiToniePicture},
     {REQ_GET, "/api/toniesJsonSearch", SERTY_WEB, &handleApiToniesJsonSearch},
     {REQ_GET, "/api/toniesJsonUpdate", SERTY_WEB, &handleApiToniesJsonUpdate},
     {REQ_GET, "/api/toniesJsonReload", SERTY_WEB, &handleApiToniesJsonReload},
@@ -882,6 +886,12 @@ error_t httpServerBoxTlsInitCallback(HttpConnection *connection, TlsContext *tls
 {
     settings_t *settings = get_settings(); // Overlay is currently unknown and settings in the context empty
     connection->private.newConnection = true;
+    /* The context is from the connection that had this slot before. Until the
+       first request tells which box this is, it must not count as that one. */
+    mutex_lock(MUTEX_CLIENT_CTX);
+    osMemset(&connection->private.client_ctx, 0x00, sizeof(client_ctx_t));
+    connection->private.authenticated = false;
+    mutex_unlock(MUTEX_CLIENT_CTX);
     TlsClientAuthMode authMode = TLS_CLIENT_AUTH_OPTIONAL;
     error_t error = httpServerConfigureTls(tlsContext, authMode);
 
@@ -1132,8 +1142,11 @@ void server_init(bool test)
                 continue;
             }
             settings_internal_t *internal = &client_ctx->settings->internal;
-            /* only a box's own settings: the server's are copied into every box when they are loaded */
-            if (internal->config_used && internal->overlayNumber > 0)
+            /* only a box's own settings: the server's are copied into every box when they are loaded.
+               And not a client that is refused, like one with another certificate than the box's
+               pinned one: that is not the box. Without boxCertAuth nobody is refused. */
+            bool_t refused = client_ctx->settings->core.boxCertAuth && !conn->private.authenticated;
+            if (!refused && internal->config_used && internal->overlayNumber > 0)
             {
                 time_t curr_time = time(NULL);
                 internal->online = true;

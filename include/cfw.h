@@ -14,6 +14,8 @@ bool cfw_enabled(const settings_t *settings);
 /* the LED levels of toniebox.led that only the CFW knows */
 #define CFW_LED_OFF_PERMANENT 5
 #define CFW_LED_DIMMED_PERMANENT 6
+/* the highest level of toniebox.led a box can be given */
+uint32_t cfw_led_max(const settings_t *settings);
 /* toniebox.led for the freshness-check answer, whose field knows on (0), off (1) and dimmed (2) only */
 uint32_t cfw_led_for_original_firmware(uint32_t led);
 void cfw_init(void);

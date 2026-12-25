@@ -28,6 +28,7 @@
 #include "tls_adapter.h"      // for tls_context_key_log_init
 
 #define MAX_REDIRECTS 5
+#define REDIRECT_PART_SIZE 2048
 
 error_t httpClientTlsInitCallbackBase(HttpClientContext *context,
                                       TlsContext *tlsContext, const char *client_ca, const char *client_crt, const char *client_key)
@@ -159,17 +160,24 @@ int_t cloud_request_post(const char *server, int port, const char *uri, const ch
 
 char_t *ipv4AddrToString(Ipv4Addr ipAddr, char_t *str);
 
+static error_t web_request_redirected(const char *server, int port, bool https, const char *uri, const char *queryString, const char *method, const uint8_t *body, size_t bodyLen, const uint8_t *hash, req_cbr_t *cbr, bool isCloud, bool printTextData, uint32_t *statusCode, int redirects);
+
 int_t cloud_request(const char *server, int port, bool https, const char *uri, const char *queryString, const char *method, const uint8_t *body, size_t bodyLen, const uint8_t *hash, req_cbr_t *cbr)
 {
     return web_request(server, port, https, uri, queryString, method, body, bodyLen, hash, cbr, true, true, NULL);
 }
 error_t web_request(const char *server, int port, bool https, const char *uri, const char *queryString, const char *method, const uint8_t *body, size_t bodyLen, const uint8_t *hash, req_cbr_t *cbr, bool isCloud, bool printTextData, uint32_t *statusCode)
 {
+    return web_request_redirected(server, port, https, uri, queryString, method, body, bodyLen, hash, cbr, isCloud, printTextData, statusCode, 0);
+}
+
+/* redirects: how many were followed to get here */
+static error_t web_request_redirected(const char *server, int port, bool https, const char *uri, const char *queryString, const char *method, const uint8_t *body, size_t bodyLen, const uint8_t *hash, req_cbr_t *cbr, bool isCloud, bool printTextData, uint32_t *statusCode, int redirects)
+{
     cbr_ctx_t *cbr_ctx = (cbr_ctx_t *)cbr->ctx;
     client_ctx_t *client_ctx = cbr_ctx->client_ctx;
     settings_t *settings;
     error_t error = NO_ERROR;
-    static int redirect_counter = 0;
 
     if (client_ctx == NULL)
     {
@@ -416,7 +424,7 @@ error_t web_request(const char *server, int port, bool https, const char *uri, c
                     *statusCode = status;
                 }
 
-                if (status == 302 && redirect_counter < MAX_REDIRECTS)
+                if (status == 302 && redirects < MAX_REDIRECTS)
                 {
                     // Extract location from response header
                     const char *location = httpClientGetHeaderField(&httpClientContext, "Location");
@@ -429,18 +437,24 @@ error_t web_request(const char *server, int port, bool https, const char *uri, c
 
                     TRACE_INFO("Redirecting to: %s\r\n", location);
 
-                    redirect_counter++;
-
                     // Disconnect HTTP client
                     httpClientDisconnect(&httpClientContext);
 
-                    char uri_base[2048], uri_path[2048], query_string[2048];
+                    char *uri_base = osAllocMem(3 * REDIRECT_PART_SIZE);
+                    if (uri_base == NULL)
+                    {
+                        error = ERROR_OUT_OF_MEMORY;
+                        break;
+                    }
+                    char *uri_path = &uri_base[REDIRECT_PART_SIZE];
+                    char *query_string = &uri_path[REDIRECT_PART_SIZE];
                     // TODO: handling of relative URLs
                     /* path and query may be long (signed download links, e.g. GitHub release assets);
                        the host keeps the old limit of 255 characters */
-                    if (!split_url(location, uri_base, uri_path, query_string, sizeof(uri_base)) || osStrlen(uri_base) >= 256)
+                    if (!split_url(location, uri_base, uri_path, query_string, REDIRECT_PART_SIZE) || osStrlen(uri_base) >= 256)
                     {
                         TRACE_ERROR("Failed to parse redirect Location: %s\r\n", location);
+                        osFreeMem(uri_base);
                         error = ERROR_INVALID_RESPONSE;
                         break;
                     }
@@ -450,12 +464,11 @@ error_t web_request(const char *server, int port, bool https, const char *uri, c
                     TRACE_DEBUG("Query String: %s\r\n", query_string);
 
                     /* pass statusCode on, so the caller gets the status of the final response, not the 302 */
-                    error = web_request(uri_base, 443, true, uri_path, query_string, "GET", NULL, 0, NULL, cbr, false, false, statusCode);
+                    error = web_request_redirected(uri_base, 443, true, uri_path, query_string, "GET", NULL, 0, NULL, cbr, false, false, statusCode, redirects + 1);
+                    osFreeMem(uri_base);
                     break;
                 }
             }
-
-            redirect_counter = 0;
 
             if (cbr && cbr->response)
             {

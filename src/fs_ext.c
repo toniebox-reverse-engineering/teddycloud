@@ -10,6 +10,9 @@
 #include "debug.h"           // for TRACE_INFO, TRACE_ERROR, TRACE_LEVEL_INFO
 #include "fs_port_config.h"  // for PATH_SEPARATOR
 #include "os_port.h"         // for osStrlen
+#ifndef _WIN32
+#include <sys/stat.h>        // for stat, chmod
+#endif
 
 #define FILE_COPY_BUFFER_SIZE 4096 // You can adjust this buffer size as needed
 
@@ -260,6 +263,66 @@ error_t fsMoveFile(const char_t *source_path, const char_t *target_path, bool_t 
     }
     return error;
 }
+error_t fsReplaceFile(const char_t *path, const void *data, size_t length)
+{
+    char_t *target = NULL;
+#ifndef _WIN32
+    /* a link stays a link, its target is replaced */
+    target = realpath(path, NULL);
+#endif
+    if (target == NULL)
+    {
+        target = strdup(path);
+    }
+    size_t tmp_size = target ? osStrlen(target) + sizeof(".tmp") : 0;
+    char_t *tmp_path = target ? osAllocMem(tmp_size) : NULL;
+    if (tmp_path == NULL)
+    {
+        free(target);
+        return ERROR_OUT_OF_MEMORY;
+    }
+    osSnprintf(tmp_path, tmp_size, "%s.tmp", target);
+
+    error_t error = ERROR_FILE_OPENING_FAILED;
+    FsFile *file = fsOpenFile(tmp_path, FS_FILE_MODE_WRITE | FS_FILE_MODE_CREATE | FS_FILE_MODE_TRUNC);
+    if (file != NULL)
+    {
+#ifndef _WIN32
+        /* same owner and permissions as before, set while the file is still empty */
+        struct stat info;
+        if (stat(target, &info) == 0)
+        {
+            if (chown(tmp_path, info.st_uid, info.st_gid) != 0)
+            {
+                /* only root can do that */
+            }
+            chmod(tmp_path, info.st_mode & 07777);
+        }
+#endif
+        error = fsWriteFile(file, (void *)data, length);
+        fsCloseFile(file);
+
+        /* the last bytes are written on close, which reports no error */
+        uint32_t written = 0;
+        if (error == NO_ERROR && (fsGetFileSize(tmp_path, &written) != NO_ERROR || written != length))
+        {
+            error = ERROR_WRITE_FAILED;
+        }
+        if (error == NO_ERROR)
+        {
+            /* Without a rename the file is copied. The target may be cut off if that fails, so the .tmp stays. */
+            error = fsMoveFile(tmp_path, target, true);
+        }
+        else
+        {
+            fsDeleteFile(tmp_path);
+        }
+    }
+    osFreeMem(tmp_path);
+    free(target);
+    return error;
+}
+
 error_t fsCreateDirEx(const char_t *path, bool_t recursive)
 {
     if (path == NULL)

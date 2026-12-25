@@ -10,6 +10,7 @@ core.boxCertAuth).
 import http.client
 import json
 import os
+import socket
 import subprocess
 import time
 import sys
@@ -107,6 +108,42 @@ def test_other_certificate_of_a_pinned_box_is_refused(teddycloud_box, original_b
     assert cert_status(impostor) == "mismatch"
     assert original_box.request("GET", "/v1/time")[0] == 200
     assert teddycloud_box.request("GET", "/v1/time")[0] == 200
+
+
+def last_connection(box):
+    return int(api("GET", f"/api/settings/get/internal.last_connection?overlay={overlay(box)}")[1])
+
+
+def hold_connection(box, seconds):
+    """Sends a request and keeps the connection open, like a box does"""
+    connection = box.connect()
+    try:
+        connection.sendall(f"GET /v1/time HTTP/1.1\r\nHost: {box.host}\r\nUser-Agent: {box.user_agent}\r\n\r\n".encode())
+        time.sleep(seconds)
+    finally:
+        connection.close()
+
+
+def test_refused_certificate_does_not_make_the_box_seen(original_box, impostor):
+    assert original_box.request("GET", "/v1/time")[0] == 200
+    time.sleep(3)  # its last contact lies in the past
+    seen = last_connection(original_box)
+
+    hold_connection(impostor, 2)
+    assert last_connection(original_box) == seen, "a refused client counted as a connection of the box"
+
+    hold_connection(original_box, 2)
+    seen_again = last_connection(original_box)
+    assert seen_again > seen, "the box's own connection was not seen"
+
+    # a client that only connects gets the place the box's connection had
+    time.sleep(3)
+    silent = socket.create_connection((original_box.host, original_box.port), timeout=5)
+    try:
+        time.sleep(2)
+    finally:
+        silent.close()
+    assert last_connection(original_box) == seen_again, "a connection without a request counted as the box that was there before"
 
 
 def test_box_with_teddycloud_certificate_is_pinned_too(tmp_path):
