@@ -28,6 +28,7 @@ from sim.mqtt_broker import MqttBroker  # noqa: E402
 from sim.upstream import FakeCloud  # noqa: E402
 from sim.cfw import BUILD, CFW_AGENT, ORIGINAL_AGENT, ORIGINAL_BUILD_3_1, ORIGINAL_BUILD_3_4  # noqa: E402
 from sim.freshness import request as freshness_request  # noqa: E402
+from test_openapi_spec import SPEC, problems  # noqa: E402
 
 BASE = urlparse(os.environ.get("TEDDYCLOUD_BASE_URL", "http://127.0.0.1:80"))
 SANDBOX = os.environ.get("TC_SANDBOX")
@@ -1440,3 +1441,21 @@ def test_setup_page_needs_a_firmware():
             runner.close()
         for build in (first, second):
             api("POST", "/api/cfw/firmware/delete", {"build": build, "platform": "cc3200"})
+
+
+def test_answers_are_those_of_the_api_description(box, box_id, start):
+    send_hello(box, start)
+    box.rtnl(cfw.record(cfw.FUNC_STATUS, struct.pack("<9I", 2, 0, 0, 0, 3, 0, 5 | (15 << 8), 0, 0), **start.next()))
+    wait_until(lambda: "status" in api_json("GET", f"/api/cfw/status?overlay={box_id}")[1])
+    build = BUILD + 1100
+    assert upload(cfw.slot_image(build), "alpha")[0] == 200
+    assert api("POST", "/api/cfw/tag?ruid=2122232425262728", {"kind": "event", "event": {"actions": [{"action": 1, "mode": 0, "value": 0}]}})[0] == 200
+    try:
+        for path in ("boxes", f"status?overlay={box_id}", "tags", "tag?ruid=2122232425262728", f"tag?ruid={FIGURE_RUID}", "resume", "firmware"):
+            status, answer = api_json("GET", "/api/cfw/" + path)
+            assert status == 200
+            answers = SPEC["paths"]["/api/cfw/" + path.split("?")[0]]["get"]["responses"]
+            assert problems(answer, answers["200"]["content"]["text/json"]["schema"], path) == []
+    finally:
+        api("POST", "/api/cfw/tag?ruid=2122232425262728", {"kind": "none"})
+        api("POST", "/api/cfw/firmware/delete", {"build": build, "platform": "cc3200"})
