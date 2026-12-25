@@ -633,6 +633,8 @@ void settings_deinit();
  * @endcode
  */
 error_t settings_save();
+/* Saves only the settings of the boxes (the overlays), not the server's settings. */
+error_t settings_save_overlays();
 
 /**
  * @brief Loads settings from a persistent storage (like a file or database).

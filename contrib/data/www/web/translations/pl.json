@@ -2098,6 +2098,7 @@
                 "fewerNamesTitle": "Ostatnie ścieżki pliku nie mają nazwy",
                 "moreNamesDescription": "Dodatkowe nazwy są zapisywane i wyświetlane, ale nie mają pozycji w pliku. Okno informacji nie może wtedy przechodzić do poszczególnych ścieżek.",
                 "moreNamesTitle": "Więcej nazw niż ścieżek w pliku ({{tracks}})",
+                "move": "Przeciągnij, aby zmienić kolejność",
                 "notInFile": "Dodatkowe nazwy bez ścieżki w pliku:"
             },
             "unsaved": "{{count}} niezapisanych zmian",
@@ -2151,7 +2152,6 @@
             "clearList": "Wyczyść listę",
             "encode": "Koduj",
             "encoding": "Kodowanie",
-            "errorFileProcessing": "Nie udało się przetworzyć pliku audio: ",
             "filename": "Nazwa pliku",
             "loading": "Wczytywanie...",
             "loadingWasmEncoder": "Wczytywanie kodera WASM...",
@@ -2159,7 +2159,6 @@
             "navigationTitle": "Koder audio",
             "processing": "Przetwarzanie...",
             "processingDetails": "Kodowanie plików do \"{{file}}\" w toku...",
-            "processingError": "Błąd podczas przetwarzania!",
             "removeFile": "Usuń plik",
             "saveAs": "Zapisz plik jako",
             "serverSideEncoding": "Kodowanie po stronie serwera",

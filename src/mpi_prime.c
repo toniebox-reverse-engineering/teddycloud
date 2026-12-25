@@ -15,6 +15,27 @@
 #include "debug.h"
 #include "rand.h"
 
+#define TRIAL_DIVISION_LIMIT 2000
+
+/* About 85% of the odd numbers have a factor below the limit. Dividing by it takes microseconds, a round of
+   Miller-Rabin with 2048 bits takes milliseconds. */
+static bool mpiHasSmallFactor(const Mpi *n)
+{
+   for (uint32_t divisor = 3; divisor < TRIAL_DIVISION_LIMIT; divisor += 2)
+   {
+      uint64_t remainder = 0;
+      for (uint_t i = n->size; i-- > 0;)
+      {
+         remainder = ((remainder << MPI_BITS_PER_WORD) | n->data[i]) % divisor;
+      }
+      if (remainder == 0)
+      {
+         return true;
+      }
+   }
+   return false;
+}
+
 /* https://github.com/cslarsen/miller-rabin */
 static bool mpiCheckProbablePrimeWorker(const Mpi *n, int k, const PrngAlgo *prngAlgo, void *prngContext)
 {
@@ -180,6 +201,12 @@ error_t mpiCheckProbablePrime(const Mpi *a)
    else
    {
       k = 27;
+   }
+
+   /* n has 96 bits or more, so it is not the factor itself */
+   if (!mpiGetBitValue(a, 0) || mpiHasSmallFactor(a))
+   {
+      return ERROR_INVALID_VALUE;
    }
 
    /* hardcoded to tls_adapter's PRNG  (╯°□°）╯︵ ┻━┻ */

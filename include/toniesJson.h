@@ -72,6 +72,8 @@ toniesJson_item_t *tonies_byAudioId(uint32_t audio_id);
 toniesJson_item_t *tonies_byAudioIdHash(uint32_t audio_id, uint8_t *hash);
 toniesJson_item_t *tonies_byAudioIdPreferHash(uint32_t audio_id, uint8_t *hash);
 toniesJson_item_t *tonies_byModel(char *model);
+/* whether url is the picture of a tonie; only while the images are not cached, their cache entries know it then */
+bool tonies_hasPicture(const char *url);
 toniesJson_item_t *tonies_byAudioIdHashModel(uint32_t audio_id, uint8_t *hash, char *model);
 bool tonies_byModelSeriesEpisode(char *model, char *series, char *episode, toniesJson_item_t *result[TONIES_SEARCH_MAX], size_t *result_size);
 void tonies_deinit();

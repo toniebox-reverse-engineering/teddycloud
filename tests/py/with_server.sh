@@ -91,7 +91,8 @@ wait_ready() { # <pid> <timeout_seconds> [any]  (any: every HTTP answer counts, 
 }
 
 start_server() { # <base dir>
-    (cd "$1" && exec $LINEBUF "$BIN" --base_path "$1" --config-set "$PORT_SETTINGS") >"$tmp_log" 2>&1 &
+    # a test can put its own ffmpeg into bin of the sandbox
+    (cd "$1" && export PATH="$1/bin:$PATH" && exec $LINEBUF "$BIN" --base_path "$1" --config-set "$PORT_SETTINGS") >"$tmp_log" 2>&1 &
     srv_pid=$!
 }
 
@@ -138,6 +139,8 @@ cp -a "$TEMPLATE/." "$SANDBOX/"
 rm -f "$SANDBOX/.complete"
 # the web UI is a symlink, so the template stays relocatable (and cacheable)
 [ -d "$WEB_UI" ] && ln -s "$WEB_UI" "$SANDBOX/data/www/web"
+# the static files shipped in contrib (such as the OpenAPI document at /api/openapi.json) are not in the template
+[ -d "$REPO_ROOT/contrib/data/www/api" ] && ln -s "$REPO_ROOT/contrib/data/www/api" "$SANDBOX/data/www/api"
 export TC_SANDBOX="$SANDBOX" TC_TEMPLATE="$TEMPLATE" # TC_TEMPLATE: tests may cache things signed by the template CA (box certs) there
 
 start_server "$SANDBOX"

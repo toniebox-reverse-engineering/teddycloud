@@ -178,7 +178,8 @@ error_t load_content_json(const char *content_path, contentJson_t *content_json,
         content_json->_valid = true;
     }
 
-    if (error != NO_ERROR && (error != ERROR_FILE_NOT_FOUND || create_if_missing))
+    /* A caller that only reads gets here for any .json next to its files, which may not be ours */
+    if (error != NO_ERROR && create_if_missing)
     {
         error = save_content_json(jsonPath, content_json);
         if (error == NO_ERROR)

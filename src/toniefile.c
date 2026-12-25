@@ -371,6 +371,14 @@ error_t toniefile_close(toniefile_t *ctx)
     ctx->taf.num_bytes = ctx->audio_length;
     sha1Final(&ctx->sha1, ctx->taf.sha1_hash.data);
 
+    /* A track that started in the block that was still being filled has no audio in the file: the block
+       is not written. Such a start points behind the end and makes the positions of all tracks unreadable. */
+    while (ctx->taf.n_track_page_nums > 1 && ctx->taf.track_page_nums[ctx->taf.n_track_page_nums - 1] >= ctx->taf_block_num)
+    {
+        TRACE_WARNING("The last track has no audio in the file, it is left out\r\n");
+        ctx->taf.n_track_page_nums--;
+    }
+
     error_t error = toniefile_write_header(ctx);
 
     fsCloseFile(ctx->file);
@@ -402,6 +410,14 @@ error_t toniefile_new_chapter(toniefile_t *ctx)
     if (ctx->taf.n_track_page_nums >= TONIEFILE_MAX_CHAPTERS - 1)
     {
         return ERROR_FAILURE;
+    }
+    /* A track starts at a block. Two in the same block would leave the first one without audio, and a
+       second track in the very first block cannot be found in the file at all. So the audio continues
+       the track that started in this block. */
+    if (ctx->taf.n_track_page_nums > 0 && ctx->taf.track_page_nums[ctx->taf.n_track_page_nums - 1] == ctx->taf_block_num)
+    {
+        TRACE_WARNING("A track already starts in block 0x%08" PRIX32 ", no second one\r\n", (uint32_t)ctx->taf_block_num);
+        return NO_ERROR;
     }
     ctx->taf.track_page_nums[ctx->taf.n_track_page_nums++] = ctx->taf_block_num;
     TRACE_INFO("new chapter at 0x%08" PRIX32 "\r\n", (uint32_t)ctx->taf_block_num);
@@ -727,19 +743,62 @@ error_t ffmpeg_decode_audio(FILE *ffmpeg_pipe, int16_t *buffer, size_t size, siz
     return NO_ERROR;
 }
 
-error_t ffmpeg_convert(char source[99][PATH_LEN], size_t source_len, size_t *current_source, const char *target_taf, size_t skip_seconds)
+/* Encodes the samples of a buffer and starts a new track where a cut of this source lies. A cut only
+   starts its track once audio follows it, so one at the very end of a source leaves no empty track. */
+static error_t toniefile_encode_cuts(toniefile_t *taf, int16_t *buffer, size_t frames, const toniefile_cut_t *cuts, size_t cuts_len, size_t *next_cut, size_t source, uint64_t *source_frames)
+{
+    error_t error = NO_ERROR;
+    while (frames > 0 && error == NO_ERROR)
+    {
+        size_t count = frames;
+        if (*next_cut < cuts_len && cuts[*next_cut].source == source)
+        {
+            if (cuts[*next_cut].sample <= *source_frames)
+            {
+                if (toniefile_new_chapter(taf) != NO_ERROR)
+                {
+                    TRACE_WARNING("More than %d tracks, a split continues the last track\r\n", TONIEFILE_MAX_TRACKS);
+                }
+                (*next_cut)++;
+                continue;
+            }
+            uint64_t until_cut = cuts[*next_cut].sample - *source_frames;
+            if (until_cut < count)
+            {
+                count = (size_t)until_cut;
+            }
+        }
+        error = toniefile_encode(taf, buffer, count);
+        buffer += count * OPUS_CHANNELS;
+        frames -= count;
+        *source_frames += count;
+    }
+    return error;
+}
+
+/* the cuts of the sources before this one are done with, whether they were reached or not */
+static void toniefile_skip_cuts(const toniefile_cut_t *cuts, size_t cuts_len, size_t *next_cut, size_t source)
+{
+    while (*next_cut < cuts_len && cuts[*next_cut].source < source)
+    {
+        TRACE_WARNING("Source %" PRIuSIZE " ended before its split at sample %" PRIu64 ", no track starts there\r\n", cuts[*next_cut].source, cuts[*next_cut].sample);
+        (*next_cut)++;
+    }
+}
+
+error_t ffmpeg_convert(char source[][PATH_LEN], size_t source_len, const bool_t *join, const toniefile_cut_t *cuts, size_t cuts_len, size_t *current_source, const char *target_taf, size_t skip_seconds)
 {
     bool_t active = true;
     bool_t sweep = false;
-    return ffmpeg_stream(source, source_len, current_source, target_taf, skip_seconds, &active, &sweep, false, false);
+    return ffmpeg_stream(source, source_len, join, cuts, cuts_len, current_source, target_taf, skip_seconds, &active, &sweep, false, false);
 }
 
-error_t ffmpeg_stream(char source[99][PATH_LEN], size_t source_len, size_t *current_source, const char *target_taf, size_t skip_seconds, bool_t *active, bool_t *sweep, bool_t append, bool_t isStream)
+error_t ffmpeg_stream(char source[][PATH_LEN], size_t source_len, const bool_t *join, const toniefile_cut_t *cuts, size_t cuts_len, size_t *current_source, const char *target_taf, size_t skip_seconds, bool_t *active, bool_t *sweep, bool_t append, bool_t isStream)
 {
     TRACE_INFO("Encode %" PRIuSIZE " sources: \r\n", source_len);
     for (size_t i = 0; i < source_len; i++)
     {
-        TRACE_INFO(" %s\r\n", source[i]);
+        TRACE_INFO(" %s%s\r\n", source[i], (join != NULL && i > 0 && join[i]) ? " (joined)" : "");
     }
     TRACE_INFO("as TAF to %s\r\n", target_taf);
     if (skip_seconds > 0)
@@ -785,6 +844,12 @@ error_t ffmpeg_stream(char source[99][PATH_LEN], size_t source_len, size_t *curr
     int16_t sample_buffer[2 * 4096];
     size_t samples = sizeof(sample_buffer) / sizeof(uint16_t);
     size_t blocks_read = 0;
+    size_t next_cut = 0;
+    uint64_t source_frames = 0;
+    if (cuts == NULL)
+    {
+        cuts_len = 0;
+    }
 
     *active = true;
     while (*active)
@@ -809,6 +874,8 @@ error_t ffmpeg_stream(char source[99][PATH_LEN], size_t source_len, size_t *curr
                     break;
                 }
                 TRACE_INFO("Decode next source: %s\r\n", source[*current_source]);
+                source_frames = 0;
+                toniefile_skip_cuts(cuts, cuts_len, &next_cut, *current_source);
                 skip_bytes = 0;
                 if (toniefile_is_valid(source[*current_source]))
                 {
@@ -821,18 +888,27 @@ error_t ffmpeg_stream(char source[99][PATH_LEN], size_t source_len, size_t *curr
                     error = ERROR_ABORTED;
                     break;
                 }
-                toniefile_new_chapter(taf);
+                if (join == NULL || !join[*current_source])
+                {
+                    if (toniefile_new_chapter(taf) != NO_ERROR)
+                    {
+                        /* callers check the track count up front where they can, so keep
+                           encoding into the last track like before, but say so */
+                        TRACE_WARNING("More than %d tracks, %s continues the last track\r\n", TONIEFILE_MAX_TRACKS, source[*current_source]);
+                    }
+                }
                 continue;
             }
             else
             {
+                toniefile_skip_cuts(cuts, cuts_len, &next_cut, *current_source);
                 TRACE_INFO("Encoded all sources\r\n");
             }
             break;
         }
         if (*sweep == false)
         {
-            error = toniefile_encode(taf, sample_buffer, blocks_read / OPUS_CHANNELS);
+            error = toniefile_encode_cuts(taf, sample_buffer, blocks_read / OPUS_CHANNELS, cuts, cuts_len, &next_cut, *current_source, &source_frames);
         }
         if (error != NO_ERROR && error != ERROR_END_OF_STREAM)
         {
@@ -905,7 +981,7 @@ void ffmpeg_stream_task(void *param)
     }
     strncpy(source[0], ffmpeg_ctx->source, PATH_LEN - 1);
     source[0][PATH_LEN - 1] = '\0';
-    stream_ctx->error = ffmpeg_stream(source, 1, &stream_ctx->current_source, ffmpeg_ctx->targetFile, ffmpeg_ctx->skip_seconds, &stream_ctx->active, &ffmpeg_ctx->sweep, ffmpeg_ctx->append, true);
+    stream_ctx->error = ffmpeg_stream(source, 1, NULL, NULL, 0, &stream_ctx->current_source, ffmpeg_ctx->targetFile, ffmpeg_ctx->skip_seconds, &stream_ctx->active, &ffmpeg_ctx->sweep, ffmpeg_ctx->append, true);
     osFreeMem(source);
     stream_ctx->quit = true;
     osDeleteTask((OsTaskId) OS_SELF_TASK_ID);
