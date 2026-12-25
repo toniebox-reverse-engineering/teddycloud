@@ -48,6 +48,7 @@ GET_ROUTES = [
     ("/api/jsonStore/openapi", "/api/jsonStore/{name}", 404),
     ("/api/stats", None, 200),
     ("/api/cacheStats", None, 200),
+    ("/api/cfw/boxes", None, 404),  # off by default
 ]
 
 
