@@ -1159,6 +1159,36 @@
         }
       }
     },
+    "/api/cc3200/bootloader": {
+      "get": {
+        "tags": [
+          "Firmware"
+        ],
+        "operationId": "getCc3200Bootloader",
+        "summary": "Download the newest HackieboxNG bootloader release",
+        "description": "The server gets the release from GitHub at most once a day and keeps it. It works also with `cfw.enabled` off.",
+        "responses": {
+          "200": {
+            "description": "The release package (zip).",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "502": {
+            "$ref": "#/components/responses/TextError",
+            "description": "There is no stored release and GitHub gave none."
+          }
+        }
+      }
+    },
     "/api/uploadCert": {
       "post": {
         "tags": [
@@ -1169,6 +1199,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Overlay"
+          },
+          {
+            "name": "mac",
+            "in": "query",
+            "description": "MAC address of a box that is not known yet, 12 hex digits. The file is then stored in the directory of this MAC in the certificate directory, `overlay` is ignored, and no setting changes. `ca.der`, `client.der` and `private.der` are also copied to the certificate directory if they are missing there.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-Fa-f]{12}$"
+            }
           }
         ],
         "requestBody": {
@@ -1192,6 +1231,10 @@
           "200": {
             "$ref": "#/components/responses/TextOk"
           },
+          "400": {
+            "$ref": "#/components/responses/TextError",
+            "description": "`mac` is not valid."
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1200,7 +1243,7 @@
             "description": "The certificate directory is not usable, or the upload failed; then the body is empty."
           }
         },
-        "description": "The file is stored in the certificate directory. `ca.der`, `client.der` and `private.der` are also set as the client certificate of the box and loaded."
+        "description": "Without `mac`, the file is stored in the certificate directory. `ca.der`, `client.der` and `private.der` are also set as the client certificate of the box and loaded."
       }
     },
     "/api/esp32/extractCerts": {
@@ -2728,6 +2771,48 @@
         }
       }
     },
+    "/api/cfw/boxHost": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwBoxHost",
+        "summary": "Read the address the boxes use for this server",
+        "responses": {
+          "200": {
+            "description": "Address.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "host",
+                    "apiPort"
+                  ],
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "description": "`Host` header of the last box request, empty if no box has connected since the server started."
+                    },
+                    "apiPort": {
+                      "type": "integer",
+                      "description": "Setting `core.server.https_api_port`."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
     "/api/cfw/battery": {
       "get": {
         "tags": [
@@ -3198,6 +3283,99 @@
           "502": {
             "$ref": "#/components/responses/CfwError",
             "description": "The download failed."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/package": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwPackage",
+        "summary": "Download the release package of a CC3200 image",
+        "parameters": [
+          {
+            "name": "build",
+            "in": "query",
+            "required": true,
+            "description": "Build number of the image.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The release package (zip).",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`build` is missing."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no package for this build."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/esp32Image": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwEsp32Image",
+        "summary": "Download an ESP32 image with the server address filled in",
+        "parameters": [
+          {
+            "name": "build",
+            "in": "query",
+            "required": true,
+            "description": "Build number of the image.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "required": true,
+            "description": "Address the box uses for this server, as `host` or `host:port`. The default port is 443.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Image for an app slot of the box.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off, there is no ESP32 image of this build, or the host cannot be used."
           }
         }
       }
@@ -4863,7 +5041,8 @@
           "size",
           "page",
           "pageLabel",
-          "pageRequires"
+          "pageRequires",
+          "package"
         ],
         "properties": {
           "build": {
@@ -4931,6 +5110,10 @@
           "pageNew": {
             "type": "boolean",
             "description": "The setup page differs from the one of the next older image. Only in the list."
+          },
+          "package": {
+            "type": "boolean",
+            "description": "A release package is stored for this image (`/api/cfw/firmware/package`)."
           }
         }
       },

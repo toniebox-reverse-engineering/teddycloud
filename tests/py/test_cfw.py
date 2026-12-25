@@ -1503,7 +1503,7 @@ def test_answers_are_those_of_the_api_description(box, box_id, start):
     assert upload(cfw.slot_image(build), "alpha")[0] == 200
     assert api("POST", "/api/cfw/tag?ruid=2122232425262728", {"kind": "event", "event": {"actions": [{"action": 1, "mode": 0, "value": 0}]}})[0] == 200
     try:
-        for path in ("boxes", f"status?overlay={box_id}", "tags", "tag?ruid=2122232425262728", f"tag?ruid={FIGURE_RUID}", "resume", "firmware"):
+        for path in ("boxes", f"status?overlay={box_id}", "tags", "tag?ruid=2122232425262728", f"tag?ruid={FIGURE_RUID}", "resume", "boxHost", "firmware"):
             status, answer = api_json("GET", "/api/cfw/" + path)
             assert status == 200
             answers = SPEC["paths"]["/api/cfw/" + path.split("?")[0]]["get"]["responses"]
