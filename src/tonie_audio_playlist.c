@@ -400,7 +400,9 @@ error_t tap_generate_taf(tonie_audio_playlist_t *tap, size_t *current_source, bo
             strSafeCopy(source[i], tap->files[i]._filepath_resolved, PATH_LEN);
         }
         // toniefile_t *taf = toniefile_create(tmp_taf, tap->audio_id, false, 0);
-        error = ffmpeg_stream(source, tap->filesCount, NULL, NULL, 0, current_source, tmp_taf, 0, active, &sweep, false, false);
+        /* isStream: the TAF is sent to the box while it is being encoded, its header must announce the
+           same size as the HTTP response. toniefile_close() writes the real size at the end. */
+        error = ffmpeg_stream(source, tap->filesCount, NULL, NULL, 0, current_source, tmp_taf, 0, active, &sweep, false, true);
         // toniefile_close(taf);
         if (error != NO_ERROR)
         {
