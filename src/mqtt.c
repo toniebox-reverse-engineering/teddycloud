@@ -211,6 +211,23 @@ error_t mqtt_sendBoxEvent(const char *eventname, const char *content, client_ctx
     return NO_ERROR;
 }
 
+/* Home Assistant says "online" here when it has connected to the broker (its birth message), which it
+   does after a start. It has lost the entities and their states by then, so they are sent again right
+   away instead of with the next round up to a minute later. */
+#define MQTT_HA_STATUS_TOPIC "homeassistant/status"
+/* Home Assistant subscribes to the state of an entity a moment after it got to know the entity, and
+   nothing here is retained: a state sent right behind its entity can be lost. So there is a second round. */
+#define MQTT_HA_RESEND_ROUNDS 2
+#define MQTT_HA_RESEND_DELAY_MS 5000
+/* set by the callback, which runs on mqtt_thread, and taken by that thread */
+static bool_t mqtt_ha_online = false;
+/* The rounds that are left, the instance that is next (0 is the server, then the boxes) and when the
+   round started or may start. One instance with each pass of mqtt_thread, as the queue does not hold all at once. */
+static uint8_t mqtt_ha_resend_rounds = 0;
+static int mqtt_ha_resend_pos = 0;
+static systime_t mqtt_ha_resend_since = 0;
+static systime_t mqtt_ha_resend_delay = 0;
+
 void mqttTestPublishCallback(MqttClientContext *context,
                              const char_t *topic, const uint8_t *message, size_t length,
                              bool_t dup, MqttQosLevel qos, bool_t retain, uint16_t packetId)
@@ -227,6 +244,11 @@ void mqttTestPublishCallback(MqttClientContext *context,
     char *payload = osAllocMem(length + 1);
     osMemcpy(payload, message, length);
     payload[length] = 0;
+
+    if (!osStrcmp(topic, MQTT_HA_STATUS_TOPIC) && !osStrcmp(payload, "online"))
+    {
+        mqtt_ha_online = true;
+    }
 
     mutex_lock(MUTEX_MQTT_BOX);
     for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
@@ -713,6 +735,7 @@ void mqtt_thread(void *arg)
             }
             mutex_unlock(MUTEX_MQTT_BOX);
             ha_connected(&ha_server_instance);
+            mqtt_subscribe(MQTT_HA_STATUS_TOPIC);
         }
         error = NO_ERROR;
         error = mqttClientTask(&mqtt_context, 500);
@@ -754,11 +777,50 @@ void mqtt_thread(void *arg)
             }
         }
 
+        if (mqtt_ha_online)
+        {
+            mqtt_ha_online = false;
+            TRACE_INFO("Home Assistant is online, sending the entities and their states again\r\n");
+            /* for mqtt.retain_will off: the entities are unavailable without it */
+            mqtt_publish(mqtt_prefix("status", mqtt_context.mqtt_ctx->topic), "online");
+            mqtt_ha_resend_rounds = MQTT_HA_RESEND_ROUNDS;
+            mqtt_ha_resend_pos = 0;
+            mqtt_ha_resend_since = osGetSystemTime();
+            mqtt_ha_resend_delay = 0;
+        }
+        /* the instance whose round of ha_loop is due with this pass, -1 for none */
+        int ha_resend = -1;
+        if (mqtt_ha_resend_rounds > 0 && (systime_t)(osGetSystemTime() - mqtt_ha_resend_since) >= mqtt_ha_resend_delay)
+        {
+            ha_resend = mqtt_ha_resend_pos++;
+            if (ha_resend == 0)
+            {
+                ha_server_instance.next_publish_time = 0;
+            }
+        }
+
         mutex_lock(MUTEX_MQTT_BOX);
+        /* boxes that are not set up have nothing to send: go on to the next one that is */
+        while (ha_resend > 0 && ha_resend <= MQTT_BOX_INSTANCES && !ha_box_instances[ha_resend - 1].initialized)
+        {
+            ha_resend = mqtt_ha_resend_pos++;
+        }
+        if (ha_resend > MQTT_BOX_INSTANCES)
+        {
+            /* this round is through */
+            mqtt_ha_resend_rounds--;
+            mqtt_ha_resend_pos = 0;
+            mqtt_ha_resend_since = osGetSystemTime();
+            mqtt_ha_resend_delay = MQTT_HA_RESEND_DELAY_MS;
+        }
         for (int pos = 0; pos < MQTT_BOX_INSTANCES; pos++)
         {
             if (ha_box_instances[pos].initialized)
             {
+                if (ha_resend == pos + 1)
+                {
+                    ha_box_instances[pos].next_publish_time = 0;
+                }
                 /* ha_loop sends the states once a minute only, a box going online or offline is sent right away */
                 mqtt_box_online_publish(&ha_box_instances[pos], &mqtt_box_cmd_contexts[pos], true);
                 ha_loop(&ha_box_instances[pos]);

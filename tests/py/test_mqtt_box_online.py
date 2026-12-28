@@ -18,7 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sim import rtnl  # noqa: E402
 from sim.box import Box  # noqa: E402
-from test_mqtt_commands import Broker, api, set_setting, wait_until  # noqa: E402
+from test_mqtt_commands import Broker, api, publish_packet, set_setting, wait_until  # noqa: E402
 
 BASE = urlparse(os.environ.get("TEDDYCLOUD_BASE_URL", "http://127.0.0.1:80"))
 SANDBOX = os.environ.get("TC_SANDBOX")
@@ -125,3 +125,20 @@ def test_box_online_follows_its_connection(broker, box, removed_box):
         assert "OFF" not in published(broker, "/Online")[since_removal:], "the connected box went offline when another one was removed"
     finally:
         connection.close()
+
+
+def test_box_online_is_sent_again_when_home_assistant_has_started(broker, box, removed_box):
+    # Home Assistant does not keep the state over a restart and says "online" when it is back
+    macs = (MAC, REMOVED_MAC)
+    assert wait_until(lambda: all(len(published(broker, "/Online", mac)) >= 2 for mac in macs), 30), "no Online state after connecting"
+    time.sleep(2)
+    before = {mac: len(published(broker, "/Online", mac)) for mac in macs}
+
+    broker.write(publish_packet("homeassistant/status", "online"))
+    # right away, and once more when Home Assistant listens for the state of an entity it just got to know
+    for mac in macs:
+        assert wait_until(lambda: len(published(broker, "/Online", mac)) >= before[mac] + 1, 5), f"Online of {mac} was not sent again"
+    for mac in macs:
+        assert wait_until(lambda: len(published(broker, "/Online", mac)) >= before[mac] + 2, 12), f"Online of {mac} was not sent a second time"
+        assert published(broker, "/Online", mac)[-1] == "OFF"
+
