@@ -655,6 +655,15 @@ error_t handleApiSettingsReset(HttpConnection *connection, const char_t *uri, co
     char response[256];
     osSprintf(response, "ERROR");
     const char *item = &uri[20];
+
+    /* the web UI sends the value along; left unread it would be taken for the start of the next request */
+    char_t data[BODY_BUFFER_SIZE];
+    error_t error = parsePostData(connection, data, sizeof(data));
+    if (error != NO_ERROR)
+    {
+        return error;
+    }
+
     char overlay[16];
     osStrcpy(overlay, "");
     if (queryGet(queryString, "overlay", overlay, sizeof(overlay)))
