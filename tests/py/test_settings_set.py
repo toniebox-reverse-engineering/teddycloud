@@ -44,6 +44,17 @@ class SettingsSet(Base):
         finally:
             post("/api/settings/set/hass.name", name.encode())
 
+    def test_reset_does_not_spoil_the_next_request_on_the_connection(self):
+        conn = http.client.HTTPConnection(BASE.hostname, BASE.port, timeout=30)
+        try:
+            # the web UI sends the value along
+            conn.request("POST", "/api/settings/reset/toniebox.max_vol_spk", body=b"2")
+            self.assertEqual(conn.getresponse().read(), b"OK")
+            conn.request("GET", "/api/settings/get/toniebox.max_vol_spk")
+            self.assertEqual(conn.getresponse().status, 200)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()
