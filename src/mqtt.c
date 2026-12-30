@@ -1134,15 +1134,6 @@ error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
     const char *box_id = client_ctx->state->box.id;
     const char *box_name = client_ctx->state->box.name;
 
-    if (!box_id)
-    {
-        box_id = "NULL";
-    }
-    if (!box_name)
-    {
-        box_name = "NULL";
-    }
-
     if (client_ctx->settings->internal.overlayNumber == 0)
     {
         TRACE_INFO("Skipping client '%s' (cn: '%s')\r\n", box_name, box_id);
@@ -1507,7 +1498,7 @@ t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
         const char *common_name = client_ctx->settings->commonName;
         const char *unique_id = client_ctx->settings->internal.overlayUniqueId;
         if (client_ctx->settings->internal.overlayNumber > 0 &&
-            common_name && box_id && !osStrcmp(common_name, box_id) &&
+            common_name && !osStrcmp(common_name, box_id) &&
             unique_id && unique_id[0] != '\0')
         {
             osSnprintf(cmd_ctx->unique_id, sizeof(cmd_ctx->unique_id), "%s", unique_id);

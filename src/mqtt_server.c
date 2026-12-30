@@ -124,8 +124,7 @@ static void mqtt_connection_update_context(MqttClientConnection *conn, const cha
                         conn->client_ctx.settings = box_settings;
                         conn->client_ctx.settingsNoOverlay = box_settings;
                         conn->client_ctx.state = get_toniebox_state_id(box_settings->internal.overlayNumber);
-                        conn->client_ctx.state->box.id = conn->client_ctx.settings->commonName;
-                        conn->client_ctx.state->box.name = conn->client_ctx.settings->boxName;
+                        tbs_set_box(conn->client_ctx.state, box_settings);
                     }
                 }
             }
@@ -449,8 +448,7 @@ static bool mqtt_connection_update_context_from_cert(MqttClientConnection *conn)
     conn->client_ctx.settings = box_settings;
     conn->client_ctx.settingsNoOverlay = box_settings;
     conn->client_ctx.state = get_toniebox_state_id(box_settings->internal.overlayNumber);
-    conn->client_ctx.state->box.id = conn->client_ctx.settings->commonName;
-    conn->client_ctx.state->box.name = conn->client_ctx.settings->boxName;
+    tbs_set_box(conn->client_ctx.state, box_settings);
     return true;
 }
 

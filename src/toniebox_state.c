@@ -21,6 +21,12 @@ toniebox_state_t *get_toniebox_state_id(uint8_t id)
     return &Box_State_Overlay[id];
 }
 
+void tbs_set_box(toniebox_state_t *state, const settings_t *settings)
+{
+    osSnprintf(state->box.id, sizeof(state->box.id), "%s", settings->commonName ? settings->commonName : "");
+    osSnprintf(state->box.name, sizeof(state->box.name), "%s", settings->boxName ? settings->boxName : "");
+}
+
 void tbs_box_removed(uint8_t overlay_id)
 {
     if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS)
