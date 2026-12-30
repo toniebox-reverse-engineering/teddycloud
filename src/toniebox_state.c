@@ -1,5 +1,6 @@
 #include "toniebox_state.h"
 #include "settings.h"
+#include "mutex_manager.h"
 #include "server_helpers.h"
 
 static toniebox_state_t Box_State_Overlay[MAX_OVERLAYS];
@@ -21,10 +22,22 @@ toniebox_state_t *get_toniebox_state_id(uint8_t id)
     return &Box_State_Overlay[id];
 }
 
+/* other connections of the box read the text meanwhile, so it is written only when it changes */
+static void tbs_set_text(char *dest, size_t size, const char *text)
+{
+    if (osStrncmp(dest, text, size - 1) != 0)
+    {
+        osSnprintf(dest, size, "%s", text);
+    }
+}
+
 void tbs_set_box(toniebox_state_t *state, const settings_t *settings)
 {
-    osSnprintf(state->box.id, sizeof(state->box.id), "%s", settings->commonName ? settings->commonName : "");
-    osSnprintf(state->box.name, sizeof(state->box.name), "%s", settings->boxName ? settings->boxName : "");
+    /* a reload puts the default values in place first */
+    mutex_lock(MUTEX_SETTINGS);
+    tbs_set_text(state->box.id, sizeof(state->box.id), settings->commonName);
+    tbs_set_text(state->box.name, sizeof(state->box.name), settings->boxName);
+    mutex_unlock(MUTEX_SETTINGS);
 }
 
 void tbs_box_removed(uint8_t overlay_id)
