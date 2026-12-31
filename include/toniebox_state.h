@@ -12,6 +12,8 @@ void toniebox_state_init();
 toniebox_state_t *get_toniebox_state();
 toniebox_state_t *get_toniebox_state_id(uint8_t id);
 void tbs_set_box(client_ctx_t *client_ctx);
+/* the settings of the connection belong to another box or to none, as a box was removed */
+bool tbs_box_moved(const client_ctx_t *client_ctx);
 /* the settings of the boxes behind a removed one move up by one, their tags have to follow */
 void tbs_box_removed(uint8_t overlay_id);
 

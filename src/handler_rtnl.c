@@ -113,7 +113,13 @@ static error_t rtnlServe(HttpConnection *connection, client_ctx_t *client_ctx)
             break;
         }
         error = httpReceive(connection, &connection->buffer[pos], HTTP_SERVER_BUFFER_SIZE - pos, &length, 0);
-        if (error == NO_ERROR && length > 0)
+        if (tbs_box_moved(client_ctx))
+        {
+            /* the box finds its settings with a new connection, the server would go on with this one */
+            socketShutdown(connection->socket, SOCKET_SD_BOTH);
+            error = ERROR_ABORTED;
+        }
+        else if (error == NO_ERROR && length > 0)
         {
             lastData = osGetSystemTime();
             connection->response.contentLength = pos + length;

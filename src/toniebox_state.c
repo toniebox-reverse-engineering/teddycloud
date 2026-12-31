@@ -31,6 +31,14 @@ void tbs_set_box(client_ctx_t *client_ctx)
     mutex_unlock(MUTEX_SETTINGS);
 }
 
+bool tbs_box_moved(const client_ctx_t *client_ctx)
+{
+    mutex_lock(MUTEX_SETTINGS);
+    bool moved = osStrncmp(client_ctx->box_id, client_ctx->settings->commonName, sizeof(client_ctx->box_id) - 1) != 0;
+    mutex_unlock(MUTEX_SETTINGS);
+    return moved;
+}
+
 void tbs_box_removed(uint8_t overlay_id)
 {
     if (overlay_id == 0 || overlay_id >= MAX_OVERLAYS)

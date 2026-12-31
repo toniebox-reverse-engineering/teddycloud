@@ -633,6 +633,25 @@ def test_mqtt_command_reaches_its_box_after_another_was_removed(start):
         kept.close()
 
 
+def test_log_connection_ends_when_another_box_was_removed(start):
+    # the settings of the box after the removed one move, the open log connection would go on with another box's
+    removed, kept = cfw.box("deadbeefcf0a"), cfw.box("deadbeefcf0b")
+    try:
+        assert removed.request("GET", "/v1/time")[0] == 200
+        with cfw.LogBox(kept, cfw.hello(BUILD, CAPS_ALL, **start.next())) as log:
+            wait_until(lambda: box_entry(kept)["helloValid"])
+            assert api("POST", f"/api/settings/removeOverlay?overlay={box_entry(removed)['id']}")[0] == 200
+            log.sock.settimeout(5)
+            while log.sock.recv(4096):
+                pass
+        with cfw.LogBox(kept, cfw.hello(BUILD, CAPS_ALL, **start.next())):
+            wait_until(lambda: box_entry(kept)["helloValid"])
+        assert api("POST", f"/api/settings/removeOverlay?overlay={box_entry(kept)['id']}")[0] == 200
+    finally:
+        removed.close()
+        kept.close()
+
+
 def test_mqtt_led_slider_returns_from_an_unused_level(box_id):
     broker = MqttBroker()
     try:
