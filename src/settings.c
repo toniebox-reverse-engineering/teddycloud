@@ -109,6 +109,17 @@ static void settings_free_later(void *ptr)
     mutex_unlock(MUTEX_SETTINGS_FREE);
 }
 
+/* Swaps under a lock: a request may set a value while a reload replaces it, and the old memory must be
+   parked by only one of them. */
+static void settings_replace(void **ptr, void *value)
+{
+    mutex_lock(MUTEX_SETTINGS_FREE);
+    void *old = *ptr;
+    *ptr = value;
+    mutex_unlock(MUTEX_SETTINGS_FREE);
+    settings_free_later(old);
+}
+
 /* all: also release what is still within the grace period (shutdown) */
 static void settings_free_parked(bool all)
 {
@@ -555,13 +566,14 @@ void overlay_settings_init_opt(setting_item_t *opt, setting_item_t *opt_src)
             *((uint32_t *)opt->ptr) = *((uint32_t *)opt_src->ptr);
             break;
         case TYPE_STRING:
-            *((char **)opt->ptr) = strdup(*((char **)opt_src->ptr));
+            settings_replace(opt->ptr, strdup(*((char **)opt_src->ptr)));
             break;
         case TYPE_U64_ARRAY:
             if (opt_src->size > 0)
             {
-                *((uint64_t **)opt->ptr) = osAllocMem(sizeof(uint64_t *) * opt_src->size);
-                osMemcpy(*((uint64_t **)opt->ptr), *((uint64_t **)opt_src->ptr), sizeof(uint64_t *) * opt_src->size);
+                uint64_t *array = osAllocMem(sizeof(uint64_t) * opt_src->size);
+                osMemcpy(array, *((uint64_t **)opt_src->ptr), sizeof(uint64_t) * opt_src->size);
+                settings_replace(opt->ptr, array);
             }
             break;
         default:
@@ -772,13 +784,7 @@ static void settings_generate_internal_dirs(settings_t *settings)
 
     osFreeMem(tmpPath);
 
-#define SETTINGS_SWAP_PATH(field)             \
-    do                                        \
-    {                                         \
-        char *old = settings->internal.field; \
-        settings->internal.field = field;     \
-        settings_free_later(old);             \
-    } while (0)
+#define SETTINGS_SWAP_PATH(field) settings_replace((void **)&settings->internal.field, field)
     SETTINGS_SWAP_PATH(basedirfull);
     SETTINGS_SWAP_PATH(certdirfull);
     SETTINGS_SWAP_PATH(configdirfull);
@@ -817,9 +823,9 @@ void settings_changed_id(uint8_t settingsId)
     mutex_unlock(MUTEX_SETTINGS);
 }
 
-/* reload: the overlay is re-initialised right after, readers may still use it. Old strings/arrays are
-   parked (see settings_free_later), the pointers stay valid (no NULL window) until the init replaces
-   them, and the option map is kept (option_map_init refreshes it in place). */
+/* reload: the overlay is re-initialised right after, readers may still use it. The strings/arrays stay
+   until the init replaces them (see settings_replace), and the option map is kept (option_map_init
+   refreshes it in place). */
 static void settings_deinit_ovl(uint8_t overlayNumber, bool reload)
 {
     if (overlayNumber >= MAX_OVERLAYS)
@@ -847,31 +853,18 @@ static void settings_deinit_ovl(uint8_t overlayNumber, bool reload)
         switch (opt->type)
         {
         case TYPE_STRING:
-            if (*((char **)opt->ptr))
+            if (!reload)
             {
-                if (reload)
-                {
-                    settings_free_later(*((char **)opt->ptr));
-                }
-                else
-                {
-                    osFreeMem(*((char **)opt->ptr));
-                    *((char **)opt->ptr) = NULL;
-                }
+                osFreeMem(*((char **)opt->ptr));
+                *((char **)opt->ptr) = NULL;
             }
             break;
         case TYPE_U64_ARRAY:
-            if (opt->size > 0)
+            opt->size = 0;
+            if (!reload)
             {
-                if (reload)
-                {
-                    settings_free_later(*((uint64_t **)opt->ptr));
-                }
-                else
-                {
-                    osFreeMem(*((uint64_t **)opt->ptr));
-                }
-                opt->size = 0;
+                osFreeMem(*((uint64_t **)opt->ptr));
+                *((uint64_t **)opt->ptr) = NULL;
             }
             break;
         default:
@@ -933,13 +926,13 @@ static void settings_init_opt(setting_item_t *opt)
         break;
     case TYPE_STRING:
         TRACE_DEBUG("  %s = %s\r\n", opt->option_name, opt->init.string_value);
-        *((char **)opt->ptr) = strdup(opt->init.string_value);
+        settings_replace(opt->ptr, strdup(opt->init.string_value));
         break;
     case TYPE_U64_ARRAY:
         TRACE_DEBUG("  %s = size(%" PRIuSIZE ")\r\n", opt->option_name, opt->size);
         if (opt->size > 0)
         {
-            *((uint64_t **)opt->ptr) = osAllocMem(sizeof(uint64_t *) * opt->size);
+            settings_replace(opt->ptr, osAllocMem(sizeof(uint64_t) * opt->size));
         }
         break;
     default:
@@ -1318,11 +1311,7 @@ static error_t settings_load_ovl(bool overlay)
                         TRACE_DEBUG("%s=%f\r\n", opt->option_name, *((float *)opt->ptr));
                         break;
                     case TYPE_STRING:
-                        {
-                            char *old = *((char **)opt->ptr);
-                            *((char **)opt->ptr) = strdup(value_str);
-                            settings_free_later(old);
-                        }
+                        settings_replace(opt->ptr, strdup(value_str));
                         TRACE_DEBUG("%s=%s\r\n", opt->option_name, *((char **)opt->ptr));
                         break;
 
@@ -1792,10 +1781,7 @@ bool settings_set_string_id(const char *item, const char *value, uint8_t setting
         return false;
     }
 
-    char **ptr = (char **)opt->ptr;
-    char *old_ptr = *ptr;
-
-    *ptr = strdup(value);
+    settings_replace(opt->ptr, strdup(value));
 
     if (settingsId > 0)
     {
@@ -1805,8 +1791,6 @@ bool settings_set_string_id(const char *item, const char *value, uint8_t setting
     {
         settings_changed_id(settingsId);
     }
-
-    settings_free_later(old_ptr);
 
     return true;
 }
@@ -1857,21 +1841,13 @@ bool settings_set_u64_array_id(const char *item, const uint64_t *value, size_t l
         return false;
     }
 
-    uint64_t **ptr = (uint64_t **)opt->ptr;
-    if (*ptr)
+    uint64_t *array = osAllocMem(sizeof(uint64_t) * len);
+    if (array)
     {
-        if (opt->size > 0)
-        {
-            opt->size = 0;
-            settings_free_later(*ptr);
-        }
+        osMemcpy(array, value, sizeof(uint64_t) * len);
     }
-
-    *ptr = osAllocMem(sizeof(uint64_t) * len);
-    if (*ptr)
-    {
-        osMemcpy(*ptr, value, sizeof(uint64_t) * len);
-    }
+    opt->size = 0;
+    settings_replace(opt->ptr, array);
     opt->size = len;
 
     if (settingsId > 0)
