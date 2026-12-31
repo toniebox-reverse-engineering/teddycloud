@@ -565,7 +565,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
             }
         }
     }
-    tbs_set_box(client_ctx->state, client_ctx->settings);
+    tbs_set_box(client_ctx);
     client_ctx->settingsNoOverlay = client_ctx->settings;
 
     char *ipStr = ipAddrToString(&connection->socket->remoteIpAddr, NULL);

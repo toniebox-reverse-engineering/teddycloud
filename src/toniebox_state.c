@@ -22,21 +22,12 @@ toniebox_state_t *get_toniebox_state_id(uint8_t id)
     return &Box_State_Overlay[id];
 }
 
-/* other connections of the box read the text meanwhile, so it is written only when it changes */
-static void tbs_set_text(char *dest, size_t size, const char *text)
-{
-    if (osStrncmp(dest, text, size - 1) != 0)
-    {
-        osSnprintf(dest, size, "%s", text);
-    }
-}
-
-void tbs_set_box(toniebox_state_t *state, const settings_t *settings)
+void tbs_set_box(client_ctx_t *client_ctx)
 {
     /* a reload puts the default values in place first */
     mutex_lock(MUTEX_SETTINGS);
-    tbs_set_text(state->box.id, sizeof(state->box.id), settings->commonName);
-    tbs_set_text(state->box.name, sizeof(state->box.name), settings->boxName);
+    osSnprintf(client_ctx->box_id, sizeof(client_ctx->box_id), "%s", client_ctx->settings->commonName);
+    osSnprintf(client_ctx->box_name, sizeof(client_ctx->box_name), "%s", client_ctx->settings->boxName);
     mutex_unlock(MUTEX_SETTINGS);
 }
 

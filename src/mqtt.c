@@ -1131,8 +1131,8 @@ void mqtt_box_cmd_slap_dir_tx(t_ha_info *ha_info, const t_ha_entity *entity, voi
 error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
 {
     t_ha_entity entity;
-    const char *box_id = client_ctx->state->box.id;
-    const char *box_name = client_ctx->state->box.name;
+    const char *box_id = client_ctx->box_id;
+    const char *box_name = client_ctx->box_name;
 
     if (client_ctx->settings->internal.overlayNumber == 0)
     {
@@ -1487,7 +1487,7 @@ t_ha_info *mqtt_find_box(const char *box_id)
 t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
 {
     mutex_lock(MUTEX_MQTT_BOX);
-    const char *box_id = client_ctx->state->box.id;
+    const char *box_id = client_ctx->box_id;
     t_ha_info *ret = mqtt_find_box_locked(box_id);
     if (ret)
     {

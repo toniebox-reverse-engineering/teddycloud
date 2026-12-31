@@ -11,7 +11,7 @@
 void toniebox_state_init();
 toniebox_state_t *get_toniebox_state();
 toniebox_state_t *get_toniebox_state_id(uint8_t id);
-void tbs_set_box(toniebox_state_t *state, const settings_t *settings);
+void tbs_set_box(client_ctx_t *client_ctx);
 /* the settings of the boxes behind a removed one move up by one, their tags have to follow */
 void tbs_box_removed(uint8_t overlay_id);
 

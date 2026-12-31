@@ -38,9 +38,6 @@ typedef enum
 
 typedef struct
 {
-    /* copies: a log connection outlives the strings of the settings, which are freed after a reload */
-    char id[65];
-    char name[128];
     bool playback;
     bool charger;
     uint32_t volumeLevel;
