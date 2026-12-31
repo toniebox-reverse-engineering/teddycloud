@@ -282,6 +282,9 @@ def test_creating_a_folder_and_moving_an_unused_file(agent, audio):
     assert agent.call("create_library_folder", path="sorted") == "lib://sorted"
     assert agent.call("move_library_file", source="loose.taf", target="sorted/loose.taf") == "lib://sorted/loose.taf"
     assert [entry["name"] for entry in agent.call("browse_library", path="sorted")] == ["loose.taf"]
+    # a repeated or mistyped move must not pass for done because the target is there
+    again = agent.refusal("move_library_file", source="loose.taf", target="sorted/loose.taf")
+    assert "not in the library" in again
     agent.refusal("create_library_folder", path="../outside")
     assert "inside the library" in agent.refusal("browse_library", path="../outside")
 

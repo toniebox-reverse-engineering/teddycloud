@@ -186,12 +186,13 @@ def build_server():
         files = api.call("listFilesV2", params={**LIBRARY, "path": path}).json()["files"]
         return [entry for entry in files if entry["name"] != ".."]
 
-    def require_playable(path):
+    def library_entry(path):
         folder, _, name = path.rpartition("/")
-        for entry in list_folder("/" + folder):
-            if entry["name"] == name and entry.get("tafHeader", {}).get("valid"):
-                return
-        raise ToolError(f"'{path}' is not a playable TAF file in the library. Encode it first with encode_audio.")
+        return next((entry for entry in list_folder("/" + folder) if entry["name"] == name), None)
+
+    def require_playable(path):
+        if not (library_entry(path) or {}).get("tafHeader", {}).get("valid"):
+            raise ToolError(f"'{path}' is not a playable TAF file in the library. Encode it first with encode_audio.")
 
     @mcp.tool(annotations=READ)
     def list_boxes() -> list[dict]:
@@ -325,10 +326,6 @@ def build_server():
         api.call("upsertCustomTonies", json=[entry])
         return entry
 
-    def in_library(path):
-        folder, _, name = path.rpartition("/")
-        return any(entry["name"] == name for entry in list_folder("/" + folder))
-
     def server_folder(name):
         return api.call("getSetting", {"name": name}).text
 
@@ -355,9 +352,9 @@ def build_server():
             return inner == outer or inner.startswith(outer + "/")
 
         moved = f"lib://{path}"
-        parent, _, name = path.rpartition("/")
+        parent = path.rpartition("/")[0]
         # a pool picks the files directly in its folder, not its subfolders
-        moves_a_file = any(entry["name"] == name and not entry["isDir"] for entry in list_folder("/" + parent))
+        moves_a_file = not library_entry(path)["isDir"]
         playlists = {}
 
         def playlist(source):
@@ -402,6 +399,11 @@ def build_server():
     @mcp.tool(annotations=MOVE)
     def move_library_file(source: LibraryPath, target: LibraryPath) -> str:
         """Move or rename a library file or folder. Refused while a tag plays audio from it."""
+        # ruled out first, so that after a server error an existing target can only come from this move
+        if not library_entry(source):
+            raise ToolError(f"'{source}' is not in the library.")
+        if library_entry(target):
+            raise ToolError(f"'{target}' is already in the library.")
         if ruid := used_by_tag(source):
             raise ToolError(f"Tag {ruid} plays audio from '{source}' and would lose it. "
                             "Assign it other audio with assign_audio first.")
@@ -409,7 +411,7 @@ def build_server():
             api.call("moveFile", params=LIBRARY, data={"source": source, "target": target})
         except ToolError:
             # TeddyCloud answers 500 after it has moved a folder, because it only looks for a file there
-            if in_library(source) or not in_library(target):
+            if library_entry(source) or not library_entry(target):
                 raise
         return f"lib://{target}"
 
