@@ -1362,7 +1362,7 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
         cbr.multipart_add = &file_save_add;
         cbr.multipart_end = &file_save_end_cert;
 
-        ctx.root_path = rootPath;
+        ctx.root_path = strdup(rootPath); /* the setting may be freed during a long upload */
         ctx.overlay = overlay;
 
         switch (multipart_handle(connection, &cbr, &ctx))
@@ -1375,6 +1375,7 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
             statusCode = 500;
             break;
         }
+        osFreeMem((char *)ctx.root_path);
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
@@ -1490,7 +1491,7 @@ error_t handleApiESP32UploadFirmware(HttpConnection *connection, const char_t *u
         cbr.multipart_add = &file_save_add;
         cbr.multipart_end = &file_save_end_suffix;
 
-        ctx.root_path = rootPath;
+        ctx.root_path = strdup(rootPath); /* the setting may be freed during a long upload */
         ctx.overlay = overlay;
         ctx.filename = NULL;
 
@@ -1516,6 +1517,7 @@ error_t handleApiESP32UploadFirmware(HttpConnection *connection, const char_t *u
         }
 
         osFreeMem(ctx.filename);
+        osFreeMem((char *)ctx.root_path);
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
