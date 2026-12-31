@@ -42,6 +42,10 @@ Login protection is **off by default**. When enabled, the web interface requires
 
 A Traefik example that separates the web UI (HTTP) from the Toniebox port (TLS passthrough) is in [`docker/docker-compose.traefik.example.yaml`](docker/docker-compose.traefik.example.yaml).
 
+## AI agents (MCP)
+An optional [Model Context Protocol](https://modelcontextprotocol.io/) server lets an AI agent find tags, assign audio and
+change box settings. It can only read unless you switch changes on. Setup: [mcp/README.md](mcp/README.md).
+
 ## Where to start?
 If you want to get started, please follow our [guide on our website](https://toniebox-reverse-engineering.github.io/docs/tools/teddycloud/).
 

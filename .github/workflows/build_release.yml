@@ -28,6 +28,10 @@ jobs:
     - name: Install dependencies
       run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc protobuf-c-compiler build-essential openssl faketime python3 python3-pytest curl ffmpeg
 
+    # --user leaves the packages apt installed alone
+    - name: Install the MCP server's dependencies
+      run: python3 -m pip install --user --break-system-packages -r mcp/requirements.txt
+
     # the tests start a server and check the web UI it serves
     - name: Build web UI
       run: |
