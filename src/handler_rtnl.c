@@ -142,7 +142,8 @@ static error_t rtnlServe(HttpConnection *connection, client_ctx_t *client_ctx)
 error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     error_t error = rtnlParse(connection, client_ctx);
-    if (error != NO_ERROR || !cfw_rtnl_idle(connection))
+    /* rtnlServe also ends the connection of a box whose settings moved during this request */
+    if (error != NO_ERROR || (!cfw_rtnl_idle(connection) && !tbs_box_moved(client_ctx)))
     {
         return error;
     }
