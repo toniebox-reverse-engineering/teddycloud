@@ -805,6 +805,15 @@ static error_t httpServerLoadCertificate(
     return error;
 }
 
+static error_t httpServerSelectWebCertificate(
+    TlsContext *tlsContext,
+    const char_t *selectedProtocol)
+{
+    (void)selectedProtocol;
+
+    return httpServerLoadCertificate(tlsContext, FALSE);
+}
+
 static error_t httpServerSelectBoxCertificate(
     TlsContext *tlsContext,
     const char_t *selectedProtocol)
@@ -872,7 +881,8 @@ error_t httpServerTlsInitCallback(HttpConnection *connection, TlsContext *tlsCon
     error_t error = httpServerConfigureTls(tlsContext, TLS_CLIENT_AUTH_NONE);
     if (!error)
     {
-        error = httpServerLoadCertificate(tlsContext, FALSE);
+        // Runs for each handshake: a renegotiation must not use the certificate of a former reload.
+        error = tlsSetAlpnCallback(tlsContext, httpServerSelectWebCertificate);
     }
     return error;
 }
