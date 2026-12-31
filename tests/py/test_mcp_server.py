@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import pytest
 
@@ -158,6 +158,10 @@ def test_assigned_audio_reaches_the_box(agent, box, audio):
     assert status == 200
     assert body == audio
 
+    (library() / "other.taf").write_bytes(audio)
+    replaced = agent.call("assign_audio", ruid=ruid, library_path="other.taf")
+    assert replaced["before"] == {"source": "lib://story.taf", "nocloud": True}
+
 
 def test_assign_refuses_what_is_no_audio_file_or_no_known_tag(agent, box, audio):
     ruid = known_tag(box, "0b00dead500304e0")
@@ -234,12 +238,52 @@ def test_moving_a_file_a_tag_plays_is_refused(agent, box, audio):
     assert (library() / "shelf" / "direct.taf").exists() and (library() / "listed.taf").exists()
 
 
+def give_source(ruid, source):
+    """As the web interface does: any source, which assign_audio would not accept."""
+    body = urlencode({"source": source})
+    assert http("POST", f"/content/json/set/{ruid}", body)[0] == 200
+
+
+def test_moving_audio_a_pool_or_another_prefix_leads_to_is_refused(agent, box, audio):
+    for folder in ("pool/sub", "global", "data"):
+        (library() / folder).mkdir(parents=True, exist_ok=True)
+    for file in ("pool/a.taf", "global/b.taf", "data/c.taf", "free.taf"):
+        (library() / file).write_bytes(audio)
+    (library() / "pool" / "cover.txt").write_text("not audio")
+    # a space in the name: the playlist is fetched by URL
+    (library() / "my pool.tap").write_text(json.dumps({"type": "random", "name": "pool", "directory": "lib://pool/"}))
+    tags = {name: known_tag(box, ruid) for name, ruid in (("pool", "1300dead500304e0"), ("global", "1400dead500304e0"),
+                                                          ("data", "1500dead500304e0"))}
+    give_source(tags["pool"], "lib://my pool.tap")
+    give_source(tags["global"], "lib-global://global/b.taf")
+    give_source(tags["data"], "data://library/data/c.taf")
+
+    for source, user in (("pool", "pool"), ("pool/a.taf", "pool"), ("global/b.taf", "global"), ("data/c.taf", "data")):
+        assert tags[user] in agent.refusal("move_library_file", source=source, target="elsewhere"), source
+    # the pool does not search subfolders
+    assert agent.call("move_library_file", source="pool/sub", target="sub") == "lib://sub"
+    assert (library() / "sub").is_dir() and not (library() / "pool" / "sub").exists()
+
+    (library() / "broken.tap").write_text("not a playlist")
+    broken = known_tag(box, "1600dead500304e0")
+    try:
+        give_source(broken, "lib://broken.tap")
+        assert "cannot be read" in agent.refusal("move_library_file", source="free.taf", target="moved.taf")
+        assert (library() / "free.taf").exists()
+        # a playlist that does not exist plays nothing
+        give_source(broken, "lib://gone.tap")
+        agent.call("move_library_file", source="free.taf", target="moved.taf")
+    finally:
+        give_source(broken, "")
+
+
 def test_creating_a_folder_and_moving_an_unused_file(agent, audio):
     (library() / "loose.taf").write_bytes(audio)
     assert agent.call("create_library_folder", path="sorted") == "lib://sorted"
     assert agent.call("move_library_file", source="loose.taf", target="sorted/loose.taf") == "lib://sorted/loose.taf"
     assert [entry["name"] for entry in agent.call("browse_library", path="sorted")] == ["loose.taf"]
     agent.refusal("create_library_folder", path="../outside")
+    assert "inside the library" in agent.refusal("browse_library", path="../outside")
 
 
 def test_the_next_new_tag_gets_the_file(agent, box, audio):

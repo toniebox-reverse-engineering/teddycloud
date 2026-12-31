@@ -69,7 +69,7 @@ Only with `TEDDYCLOUD_MCP_WRITE=1`:
 | Tool | Does |
 |------|------|
 | `assign_audio` | Make a known tag play a library file |
-| `assign_next_new_tag` | Give a library file to the next tag the server has never seen |
+| `assign_next_new_tag` | Give a library file to the next tag without audio that a box asks for: new, known but empty, or an original Tonie not stored yet. Place no other such tag first |
 | `change_box_settings` | Volume limits, LED and slap settings of one box |
 | `encode_audio` | Turn library audio files into one TAF file |
 | `save_custom_tonie` | Title and picture of a self-made Tonie |

@@ -32,6 +32,10 @@ def given(**values):
     return {name: value for name, value in values.items() if value is not None}
 
 
+class Unanswered(ToolError):
+    """The request was sent and no answer came in time: TeddyCloud may still be working on it."""
+
+
 class Api:
     """Calls operations by operationId, taking method and path from the server's own OpenAPI document."""
 
@@ -66,6 +70,9 @@ class Api:
             # TeddyCloud closes the connection without an answer for some bad requests
             raise ToolError("TeddyCloud rejected the request without giving a reason. "
                             "Check that the tag, file or folder exists.") from None
+        except (httpx.ReadTimeout, httpx.WriteTimeout):
+            raise Unanswered("TeddyCloud has not answered yet and may still be working on this. "
+                             "Check the result before trying again.") from None
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise ToolError(f"Cannot reach TeddyCloud at {BASE}: {error}") from None
 
@@ -87,12 +94,14 @@ class Api:
                 raise ToolError(f"TeddyCloud could not log in (HTTP {response.status_code}).")
             self.http.headers["Authorization"] = "Bearer " + response.json()["token"]
 
-    def raw(self, method, path, **request):
+    def raw(self, method, path, missing_ok=False, **request):
         sent_with = self.http.headers.get("Authorization")
         response = self._send(method, path, **request)
         if response.status_code == 401:
             self._login(sent_with)
             response = self._send(method, path, **request)
+        if missing_ok and response.status_code == 404:
+            return None
         if not response.is_success:
             raise ToolError(f"TeddyCloud answered {response.status_code}: {response.text.strip()[:200]}")
         return response
@@ -127,6 +136,14 @@ READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 ADD = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
 REPLACE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
 MOVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
+
+
+def library_folder(value):
+    """A folder to list, which unlike any other library path may be the root."""
+    return "/" if value.removeprefix("lib://").strip("/") == "" else "/" + library_path(value)
+
+
+LibraryFolder = Annotated[str, AfterValidator(library_folder)]
 
 
 def build_server():
@@ -199,11 +216,10 @@ def build_server():
         return read_tag(ruid, known(box), check_audio)
 
     @mcp.tool(annotations=READ)
-    def browse_library(path: str = "/") -> list[dict]:
+    def browse_library(path: LibraryFolder = "/") -> list[dict]:
         """List one library folder. Playable files are TAF files and carry their length."""
-        folder = "/" if path.removeprefix("lib://").strip("/") == "" else "/" + library_path(path)
         entries = []
-        for entry in list_folder(folder):
+        for entry in list_folder(path):
             header = entry.get("tafHeader", {})
             entries.append(given(name=entry["name"], folder=True if entry["isDir"] else None,
                                  playable=True if header.get("valid") else None,
@@ -258,11 +274,12 @@ def build_server():
 
     @mcp.tool(annotations=REPLACE)
     def assign_next_new_tag(library_path: LibraryPath) -> str:
-        """Give a library audio file to the next tag the server has never seen, on whichever box reads it.
-        Only one file waits at a time; a new call replaces it."""
+        """Give a library audio file to the next tag without audio on the server that any box asks for: a new tag,
+        a known empty one or an original Tonie whose audio is not stored yet. No other such tag may be placed
+        first. Only one file waits at a time; a new call replaces it."""
         require_playable(library_path)
         api.call("assignUnknownTag", params={**LIBRARY, "path": library_path})
-        return "Place the new tag on a box now."
+        return "Place the tag on a box now, and no other tag without audio before it."
 
     @mcp.tool(annotations=REPLACE)
     def change_box_settings(box: BoxId, speaker_limit: VolumeLimit = None, headphone_limit: VolumeLimit = None,
@@ -283,8 +300,12 @@ def build_server():
                      target: LibraryPath) -> str:
         """Turn audio files in the library into one playable TAF file, one chapter per file. Never overwrites a file."""
         body = urllib.parse.urlencode([("source", source) for source in sources] + [("target", target)])
-        api.call("encodeFiles", params=LIBRARY, content=body,
-                 headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=600)
+        try:
+            api.call("encodeFiles", params=LIBRARY, content=body,
+                     headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=600)
+        except Unanswered as error:
+            raise ToolError(f"{error} Do not use lib://{target} until the encoding has finished: "
+                            "the unfinished file already counts as playable.") from None
         require_playable(target)
         return f"lib://{target}"
 
@@ -296,43 +317,85 @@ def build_server():
         omit keep their value. A new entry needs a series."""
         entries = api.call("listCustomTonies").json()
         # the server compares models without regard to ASCII case and replaces the whole entry
-        old = next((entry for entry in entries if entry["model"].encode().lower() == model.encode().lower()), {})
+        old = next((entry for entry in entries
+                    if str(entry.get("model", "")).encode().lower() == model.encode().lower()), {})
         entry = {"model": model} | old | given(series=series, episodes=episode, pic=picture_url, tracks=tracks)
         if not entry.get("series"):
             raise ToolError("A new entry needs a series.")
         api.call("upsertCustomTonies", json=[entry])
         return entry
 
-    def used_by_tag(path):
-        """The ID of a tag whose audio is at or below this library path, directly or through a playlist."""
-        def inside(source):
-            if not source or not source.startswith("lib://"):
-                return False
-            try:
-                other = library_path(source).casefold()
-            except ValueError:
-                return False
-            return other == path.casefold() or other.startswith(path.casefold() + "/")
+    def in_library(path):
+        folder, _, name = path.rpartition("/")
+        return any(entry["name"] == name for entry in list_folder("/" + folder))
 
+    def server_folder(name):
+        return api.call("getSetting", {"name": name}).text
+
+    def used_by_tag(path):
+        """The ID of a tag whose audio a move of this library path would take away: the tag's source, a file
+        its playlist names, or the folder its random pool picks from."""
+        library = server_folder("internal.librarydirfull")
+        data = server_folder("internal.datadirfull")
+        content = server_folder("internal.contentdirfull")
+        # the prefixes TeddyCloud resolves in a source or playlist entry
+        prefixes = {"lib://": library, "lib-global://": library, "data://": data, "data-global://": data,
+                    "content://": content, "content-global://": content}
+
+        def resolve(source):
+            for prefix, folder in prefixes.items():
+                if source.startswith(prefix):
+                    source = f"{folder}/{source[len(prefix):]}"
+                    break
+            return posixpath.normpath(source.replace("\\", "/"))
+
+        def at_or_below(source, folder):
+            # ignoring case, as a Windows or macOS server does
+            inner, outer = resolve(source).casefold(), resolve(folder).casefold()
+            return inner == outer or inner.startswith(outer + "/")
+
+        moved = f"lib://{path}"
+        parent, _, name = path.rpartition("/")
+        # a pool picks the files directly in its folder, not its subfolders
+        moves_a_file = any(entry["name"] == name and not entry["isDir"] for entry in list_folder("/" + parent))
         playlists = {}
 
-        def entries(source):
-            if not (source.startswith("lib://") and source.casefold().endswith(".tap")):
-                return []
+        def playlist(source):
+            """The files a playlist names and, for a random pool, its folder."""
+            is_url = "://" in source and not source.startswith(tuple(prefixes))
+            if is_url or not source.casefold().endswith(".tap"):
+                return [], ""
             if source not in playlists:
+                unreadable = ToolError(f"A tag plays the playlist '{source}', which cannot be read, so it may use "
+                                       f"'{path}'. Repair the playlist or give the tag other audio first.")
+                file = resolve(source)
+                for folder, params in ((library, LIBRARY), (content, {})):
+                    if at_or_below(file, folder):
+                        relative = posixpath.relpath(file, resolve(folder))
+                        break
+                else:
+                    raise unreadable
                 try:
-                    content = api.raw("GET", "/content/" + urllib.parse.quote(source[6:].lstrip("/")),
-                                      params=LIBRARY).json()
-                    playlists[source] = [content.get("filepath")] + [file.get("filepath")
-                                                                     for file in content.get("files", [])]
+                    response = api.raw("GET", "/content/" + urllib.parse.quote(relative), params=params,
+                                       missing_ok=True)
+                    tap = response.json() if response else {}
+                    files = [tap.get("filepath")] + [entry.get("filepath") for entry in tap.get("files", [])]
+                    pool = tap.get("directory") if tap.get("type") == "random" else ""
+                    playlists[source] = [file for file in files if file], pool or ""
                 except (ToolError, ValueError, AttributeError, TypeError):
-                    playlists[source] = []
+                    raise unreadable from None
             return playlists[source]
 
         for box in [None] + [entry["ID"] for entry in boxes()]:
             for tag in tags(box):
                 source = tag.get("source") or ""
-                if inside(source) or any(inside(entry) for entry in entries(source)):
+                if not source:
+                    continue
+                files, pool = playlist(source)
+                if any(at_or_below(used, moved) for used in [source, *files]):
+                    return tag["ruid"]
+                if pool and (at_or_below(pool, moved)
+                             or (moves_a_file and resolve(pool).casefold() == resolve(f"lib://{parent}").casefold())):
                     return tag["ruid"]
         return None
 
@@ -342,7 +405,12 @@ def build_server():
         if ruid := used_by_tag(source):
             raise ToolError(f"Tag {ruid} plays audio from '{source}' and would lose it. "
                             "Assign it other audio with assign_audio first.")
-        api.call("moveFile", params=LIBRARY, data={"source": source, "target": target})
+        try:
+            api.call("moveFile", params=LIBRARY, data={"source": source, "target": target})
+        except ToolError:
+            # TeddyCloud answers 500 after it has moved a folder, because it only looks for a file there
+            if in_library(source) or not in_library(target):
+                raise
         return f"lib://{target}"
 
     @mcp.tool(annotations=ADD)
