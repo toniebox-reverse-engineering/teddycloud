@@ -388,6 +388,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
     osMemset(client_ctx, 0x00, sizeof(client_ctx_t));
     client_ctx->settings = get_settings();
     client_ctx->state = get_toniebox_state();
+    tbs_set_box(client_ctx, NULL);
 
     if (connection->tlsContext && connection->private.api_access_only)
     {
@@ -415,6 +416,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
             if (get_overlay_id(commonName) > 0 || client_ctx->settings->core.allowNewBox)
             {
                 client_ctx->settings = get_settings_cn(commonName);
+                tbs_set_box(client_ctx, commonName);
                 connection->private.authenticated = client_ctx->settings->toniebox.api_access &&
                                                     box_cert_accepted(connection->tlsContext, client_ctx->settings);
             }
@@ -565,7 +567,6 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
             }
         }
     }
-    tbs_set_box(client_ctx);
     client_ctx->settingsNoOverlay = client_ctx->settings;
 
     char *ipStr = ipAddrToString(&connection->socket->remoteIpAddr, NULL);

@@ -22,11 +22,13 @@ toniebox_state_t *get_toniebox_state_id(uint8_t id)
     return &Box_State_Overlay[id];
 }
 
-void tbs_set_box(client_ctx_t *client_ctx)
+void tbs_set_box(client_ctx_t *client_ctx, const char *box_id)
 {
     /* a reload puts the default values in place first */
     mutex_lock(MUTEX_SETTINGS);
-    osSnprintf(client_ctx->box_id, sizeof(client_ctx->box_id), "%s", client_ctx->settings->commonName);
+    /* the settings may have moved since the lookup, they belong to another box then */
+    bool found = box_id != NULL && client_ctx->settings->internal.overlayNumber > 0;
+    osSnprintf(client_ctx->box_id, sizeof(client_ctx->box_id), "%s", found ? box_id : client_ctx->settings->commonName);
     osSnprintf(client_ctx->box_name, sizeof(client_ctx->box_name), "%s", client_ctx->settings->boxName);
     mutex_unlock(MUTEX_SETTINGS);
 }
