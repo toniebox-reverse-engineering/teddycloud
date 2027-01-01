@@ -596,6 +596,8 @@ settings_t *get_settings_ovl(const char *overlay_unique_id);
 settings_t *get_settings_id(uint8_t settingsId);
 settings_t *get_settings_cn(const char *commonName);
 uint8_t get_overlay_id(const char *overlay_unique_id);
+/* the id a box gets in the settings: letters, digits, _ and - (osFreeMem) */
+char *settings_sanitize_box_id(const char *input_id);
 
 void settings_resolve_dir(char **resolvedPath, char *path, char *basePath);
 void settings_changed_id(uint8_t settingsId);

@@ -400,7 +400,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
         {
             char_t boxId[BOX_CERT_ID_SIZE];
             bool hasBoxId = box_cert_id(subject, boxId);
-            const char_t *commonName = hasBoxId ? boxId : subject;
+            char_t *commonName = settings_sanitize_box_id(hasBoxId ? boxId : subject);
 
             if (hasBoxId && get_overlay_id(commonName) == 0)
             {
@@ -413,13 +413,14 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
                     TRACE_WARNING("Found unknown client certificate with CN=%s\n", commonName);
                 }
             }
-            if (get_overlay_id(commonName) > 0 || client_ctx->settings->core.allowNewBox)
+            if (get_overlay_id(commonName) > 0 || (commonName[0] != '\0' && client_ctx->settings->core.allowNewBox))
             {
                 client_ctx->settings = get_settings_cn(commonName);
                 tbs_set_box(client_ctx, commonName);
                 connection->private.authenticated = client_ctx->settings->toniebox.api_access &&
                                                     box_cert_accepted(connection->tlsContext, client_ctx->settings);
             }
+            osFreeMem(commonName);
             client_ctx->state = get_toniebox_state_id(client_ctx->settings->internal.overlayNumber);
 
             char *ua = connection->request.userAgent;

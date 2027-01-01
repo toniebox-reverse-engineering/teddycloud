@@ -41,7 +41,6 @@ static error_t settings_save_ovl(bool overlay);
 static error_t settings_load_ovl(bool overlay);
 static void settings_remember_file_time(bool overlay);
 static setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId);
-static char *settings_sanitize_box_id(const char *input_id);
 
 /* macros */
 #define ERR_RETURN(command)    \
@@ -1883,7 +1882,7 @@ void settings_loop()
     }
 }
 
-static char *settings_sanitize_box_id(const char *input_id)
+char *settings_sanitize_box_id(const char *input_id)
 {
     char *new_str = osAllocMem(osStrlen(input_id) + 1);
     if (new_str == NULL)

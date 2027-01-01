@@ -652,6 +652,23 @@ def test_log_connection_ends_when_another_box_was_removed(start):
         kept.close()
 
 
+def test_certificate_name_with_other_characters(start):
+    box = cfw.box("box +#/ 0001")
+    try:
+        for _ in range(2):
+            assert box.request("GET", "/v1/time")[0] == 200
+        entries = [b for b in api_json("GET", "/api/cfw/boxes")[1]["boxes"] if b["commonName"] == "box0001"]
+        assert len(entries) == 1
+        with cfw.LogBox(box, cfw.hello(BUILD, CAPS_ALL, **start.next())) as log:
+            log.sock.settimeout(2)
+            with pytest.raises(TimeoutError):
+                while log.sock.recv(4096):
+                    pass
+        assert api("POST", "/api/settings/removeOverlay?overlay=box0001")[0] == 200
+    finally:
+        box.close()
+
+
 def test_mqtt_led_slider_returns_from_an_unused_level(box_id):
     broker = MqttBroker()
     try:

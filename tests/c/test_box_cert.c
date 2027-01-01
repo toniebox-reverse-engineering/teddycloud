@@ -13,6 +13,8 @@ void test_box_cert_id(void)
     assert(!box_cert_id("b'aabbccddeeff", id));
     assert(!box_cert_id("TeddyCloud Server", id));
     assert(!box_cert_id("", id));
+    assert(box_cert_id("b'box +#/ 0001'", id) && !strcmp(id, "box0001"));
+    assert(!box_cert_id("+#/ +#/ +#/ ", id));
 }
 
 void test_box_cert_issuer_known(void)
