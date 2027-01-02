@@ -80,7 +80,6 @@ static void remove_temp_files(void)
 
 void cfw_init(void)
 {
-    osMemset(cfw_boxes, 0, sizeof(cfw_boxes));
     remove_temp_files();
 }
 

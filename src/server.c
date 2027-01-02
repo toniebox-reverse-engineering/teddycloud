@@ -1003,6 +1003,7 @@ void server_init(bool test)
     settings_set_bool("internal.exit", FALSE);
     sse_init();
     web_auth_init();
+    cfw_init();
 
     HttpServerSettings http_settings;
     HttpServerSettings https_web_settings;
@@ -1092,7 +1093,6 @@ void server_init(bool test)
     mqtt_server_init();
 
     tonies_init();
-    cfw_init();
     if (get_settings()->core.tonies_json_auto_update || test)
     {
         tonies_update();
