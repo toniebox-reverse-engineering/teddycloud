@@ -218,10 +218,7 @@ typedef struct
 #define CFW_PLATFORM_CC3200 "cc3200"
 #define CFW_PLATFORM_ESP32 "esp32"
 
-void cfw_lock(void);
-void cfw_unlock(void);
-
-/* with the lock held */
+/* with the CFW lock held */
 cfw_box_t *cfw_box_get(settings_t *settings);
 void cfw_box_save(cfw_box_t *box);
 bool cfw_box_online(const cfw_box_t *box);
@@ -261,11 +258,13 @@ bool cfw_store_read_tag(uint64_t ruid, uint8_t *file, size_t *length);
 bool cfw_store_write_tag(uint64_t ruid, const uint8_t *file, size_t length);
 size_t cfw_store_list_tags(uint64_t **ruids);
 
-uint32_t cfw_firmware_choose(settings_t *settings, const cfw_box_t *box, uint32_t currentVersion);
+uint32_t cfw_firmware_choose(const cfw_box_t *box, uint32_t currentVersion);
 /* the platform of the images a box takes: "esp32" for a box with the ESP32-S3, else "cc3200" */
-const char *cfw_box_platform(settings_t *settings);
+const char *cfw_box_platform(const char *boxId);
 size_t cfw_firmware_list(cfw_image_t **images);
 bool cfw_firmware_get(const char *platform, uint32_t build, cfw_image_t *image);
+/* the image the box gets, 0 for none; false if the box is no longer known */
+bool cfw_firmware_assign(const char *boxId, uint32_t build);
 /* the most images a release package brings */
 #define CFW_PACKAGE_IMAGES_MAX 4
 /* an image (CC3200 slot image, ESP32 app image or body, or the original ESP32 firmware as app image or in a

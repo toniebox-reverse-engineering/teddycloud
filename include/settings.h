@@ -596,6 +596,13 @@ settings_t *get_settings_ovl(const char *overlay_unique_id);
 settings_t *get_settings_id(uint8_t settingsId);
 settings_t *get_settings_cn(const char *commonName);
 uint8_t get_overlay_id(const char *overlay_unique_id);
+/* the overlay of a box, which stays its own until settings_unlock_box; 0 without a lock if there is none.
+   Until then only the functions ending in _id may be used, with this overlay */
+uint8_t settings_lock_box(const char *overlay_unique_id);
+void settings_unlock_box();
+/* removes the box and moves the later ones one overlay down; the overlay it had, 0 if it is unknown or the
+   settings could not be saved */
+uint8_t settings_remove_box(const char *overlay_unique_id);
 /* the id a box gets in the settings: letters, digits, _ and - (osFreeMem) */
 char *settings_sanitize_box_id(const char *input_id);
 
@@ -758,6 +765,7 @@ bool settings_set_float_id(const char *item, float value, uint8_t settingsId);
  */
 setting_item_t *settings_get_by_name(const char *item);
 setting_item_t *settings_get_by_name_ovl(const char *item, const char *overlay_name);
+setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId);
 
 /**
  * @brief Retrieves the value of a string setting item.

@@ -37,6 +37,10 @@ static error_t rtnlParse(HttpConnection *connection, client_ctx_t *client_ctx)
     bool received = false;
     do
     {
+        if (tbs_box_moved(client_ctx))
+        {
+            return NO_ERROR;
+        }
         /* check for enough data for the length header */
         if (pos + 4 > size)
         {
@@ -141,7 +145,7 @@ static error_t rtnlServe(HttpConnection *connection, client_ctx_t *client_ctx)
 
 error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
-    error_t error = tbs_box_moved(client_ctx) ? NO_ERROR : rtnlParse(connection, client_ctx);
+    error_t error = rtnlParse(connection, client_ctx);
     /* rtnlServe also ends the connection of a box whose settings moved during this request */
     if (error != NO_ERROR || (!cfw_rtnl_idle(connection) && !tbs_box_moved(client_ctx)))
     {

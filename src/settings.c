@@ -40,7 +40,6 @@ static void settings_changed();
 static error_t settings_save_ovl(bool overlay);
 static error_t settings_load_ovl(bool overlay);
 static void settings_remember_file_time(bool overlay);
-static setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId);
 
 /* macros */
 #define ERR_RETURN(command)    \
@@ -693,7 +692,8 @@ settings_t *get_settings_cn(const char *commonName)
     return get_settings();
 }
 
-uint8_t get_overlay_id(const char *overlay_unique_id)
+/* under the lock */
+static uint8_t find_overlay(const char *overlay_unique_id)
 {
     if (overlay_unique_id == NULL || osStrlen(overlay_unique_id) == 0)
     {
@@ -708,6 +708,35 @@ uint8_t get_overlay_id(const char *overlay_unique_id)
         }
     }
     return 0;
+}
+
+uint8_t get_overlay_id(const char *overlay_unique_id)
+{
+    if (overlay_unique_id == NULL)
+    {
+        return 0;
+    }
+    /* a reload puts the default values in place first */
+    mutex_lock(MUTEX_SETTINGS);
+    uint8_t overlay = find_overlay(overlay_unique_id);
+    mutex_unlock(MUTEX_SETTINGS);
+    return overlay;
+}
+
+uint8_t settings_lock_box(const char *overlay_unique_id)
+{
+    mutex_lock(MUTEX_SETTINGS);
+    uint8_t overlay = find_overlay(overlay_unique_id);
+    if (overlay == 0)
+    {
+        mutex_unlock(MUTEX_SETTINGS);
+    }
+    return overlay;
+}
+
+void settings_unlock_box()
+{
+    mutex_unlock(MUTEX_SETTINGS);
 }
 
 void settings_resolve_dir(char **resolvedPath, char *path, char *basePath)
@@ -805,6 +834,11 @@ static void settings_changed()
 
 void settings_changed_id(uint8_t settingsId)
 {
+    bool reload = settingsId == 0;
+    if (reload)
+    {
+        cfw_lock();
+    }
     mutex_lock(MUTEX_SETTINGS);
 
     Settings_Overlay[settingsId].internal.config_changed = true;
@@ -814,12 +848,16 @@ void settings_changed_id(uint8_t settingsId)
     config_file_path = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, CONFIG_FILE);
     config_overlay_file_path = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, CONFIG_OVERLAY_FILE);
 
-    if (settingsId == 0)
+    if (reload)
     {
         settings_load_ovl(true);
     }
 
     mutex_unlock(MUTEX_SETTINGS);
+    if (reload)
+    {
+        cfw_unlock();
+    }
 }
 
 /* reload: the overlay is re-initialised right after, readers may still use it. The strings/arrays stay
@@ -1118,8 +1156,36 @@ static error_t settings_save_ovl(bool overlay)
     return NO_ERROR;
 }
 
+uint8_t settings_remove_box(const char *overlay_unique_id)
+{
+    cfw_lock();
+    uint8_t overlay = settings_lock_box(overlay_unique_id);
+    if (overlay == 0)
+    {
+        cfw_unlock();
+        return 0;
+    }
+    Settings_Overlay[overlay].internal.config_used = false;
+    if (settings_save_ovl(false) == NO_ERROR && settings_save_ovl(true) == NO_ERROR)
+    {
+        /* The slot still carries the box's name and values; loading the saved files clears it, so the box
+           starts over on its next connection. */
+        settings_load_ovl(false);
+        settings_load_ovl(true);
+    }
+    else
+    {
+        Settings_Overlay[overlay].internal.config_used = true;
+        overlay = 0;
+    }
+    settings_unlock_box();
+    cfw_unlock();
+    return overlay;
+}
+
 error_t settings_load()
 {
+    cfw_lock();
     mutex_lock(MUTEX_SETTINGS);
     error_t err = NO_ERROR;
 
@@ -1129,6 +1195,7 @@ error_t settings_load()
         err = settings_load_ovl(true);
     }
     mutex_unlock(MUTEX_SETTINGS);
+    cfw_unlock();
     return err;
 }
 
@@ -1225,7 +1292,7 @@ static error_t settings_load_ovl(bool overlay)
                 {
                     value_str = NULL;
                 }
-                else if (get_overlay_id(overlay_unique_id) == 0)
+                else if (find_overlay(overlay_unique_id) == 0)
                 {
                     for (size_t i = 1; i < MAX_OVERLAYS; i++)
                     {
@@ -1246,7 +1313,7 @@ static error_t settings_load_ovl(bool overlay)
             else
             {
                 // Find the corresponding setting item
-                setting_item_t *opt = settings_get_by_name_ovl(option_name, overlay_unique_id);
+                setting_item_t *opt = settings_get_by_name_id(option_name, find_overlay(overlay_unique_id));
                 if (opt != NULL)
                 {
                     // temporaries for the bounds-checked numeric cases below
@@ -1430,7 +1497,7 @@ setting_item_t *settings_get_by_name_ovl(const char *item, const char *overlay_n
     return settings_get_by_name_id(item, get_overlay_id(overlay_name));
 }
 
-static setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId)
+setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId)
 {
     int pos = 0;
     setting_item_t *option_map = Option_Map_Overlay[settingsId];

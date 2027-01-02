@@ -12,10 +12,13 @@ import hashlib
 import http.client
 import json
 import os
+import socket
 import struct
 import sys
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -624,6 +627,7 @@ def test_mqtt_command_reaches_its_box_after_another_was_removed(start):
             wait_until(lambda: box_entry(kept)["helloValid"])
             broker.publish(topic, "PRESS")
             log.wait_for(cfw.command(cfw.CMD_PAUSE))
+        assert api("POST", f"/api/settings/removeOverlay?overlay={kept_id}")[0] == 200
     finally:
         set_setting("mqtt.enabled", False)
         reset_setting("mqtt.hostname")
@@ -667,6 +671,102 @@ def test_certificate_name_with_other_characters(start):
         assert api("POST", "/api/settings/removeOverlay?overlay=box0001")[0] == 200
     finally:
         box.close()
+
+
+def test_box_with_a_renamed_key_in_the_settings_file(start):
+    box = cfw.box("deadbeefcf12")
+    try:
+        assert box.request("GET", "/v1/time")[0] == 200
+        persist()
+        path = Path(SANDBOX) / "config" / "config.overlay.ini"
+        path.write_text(path.read_text().replace(f"overlay.{box_entry(box)['id']}.", "overlay.kidsroom."))
+        wait_until(lambda: box_entry(box)["id"] == "kidsroom")
+        with cfw.LogBox(box, cfw.hello(BUILD, CAPS_ALL, **start.next())) as log:
+            wait_until(lambda: box_entry(box)["helloValid"])
+            assert api("POST", "/api/cfw/remote?overlay=kidsroom", {"command": "pause"})[0] == 200
+            log.wait_for(cfw.command(cfw.CMD_PAUSE))
+        set_setting("cfw.box.speaker_limit", 4, "kidsroom")
+        assert files(freshness(box), GLOBAL_RUID)
+        assert api("POST", "/api/settings/removeOverlay?overlay=kidsroom")[0] == 200
+        assert box.mac not in {b["commonName"].lower() for b in api_json("GET", "/api/cfw/boxes")[1]["boxes"]}
+    finally:
+        box.close()
+
+
+def test_image_is_assigned_to_its_box_only(start):
+    # a box is removed after the header of the request, before its body
+    def deliver(box_id, build, removed_id):
+        body = json.dumps({"build": build}).encode()
+        with socket.create_connection((BASE.hostname, BASE.port), timeout=10) as s:
+            s.sendall(f"POST /api/cfw/deliver?overlay={box_id} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n".encode())
+            time.sleep(0.5)
+            assert api("POST", f"/api/settings/removeOverlay?overlay={removed_id}")[0] == 200
+            s.sendall(body)
+            return int(s.recv(4096).split()[1])
+
+    boxes = [cfw.box(mac) for mac in ("deadbeefcf0c", "deadbeefcf0d", "deadbeefcf0e")]
+    build = BUILD + 900
+    try:
+        assert upload(cfw.slot_image(build), "alpha")[0] == 200
+        for b in boxes:
+            assert b.request("GET", "/v1/time")[0] == 200
+        first, second, third = [box_entry(b)["id"] for b in boxes]
+        assert deliver(second, build, first) == 200
+        assert box_entry(boxes[1])["update"]["target"] == build and box_entry(boxes[2])["update"]["target"] == 0
+        assert deliver(third, build, third) == 404
+        assert setting_value("cfw.update.target") == ""
+        assert api("POST", f"/api/settings/removeOverlay?overlay={second}")[0] == 200
+    finally:
+        api("POST", "/api/cfw/firmware/delete", {"build": build, "platform": "cc3200"})
+        for b in boxes:
+            b.close()
+
+
+def test_freshness_answer_after_another_box_was_removed():
+    # the box is removed while the cloud is asked for the next one
+    boxes = [cfw.box(mac) for mac in ("deadbeefcf0f", "deadbeefcf10", "deadbeefcf11")]
+    cloud = FakeCloud(SANDBOX)
+    asked, removed = threading.Event(), threading.Event()
+
+    def answer_after_removal(request):
+        asked.set()
+        removed.wait(10)
+        required = {2: 7, 3: 1, 4: 0, 5: 0, 6: 1, 7: 3, 8: 3}
+        cloud.reply(request, 200, b"".join(bytes([field << 3, value]) for field, value in required.items()))
+
+    def speaker_limit(answer):
+        body = cfw.tbs_body(files(answer, GLOBAL_RUID)[0])
+        assert body[:2] == bytes([0x04, 1])
+        return body[2]
+
+    try:
+        for b in boxes:
+            send_hello(b, cfw.BoxStart(1))
+        first, second, third = [box_entry(b)["id"] for b in boxes]
+        set_setting("cfw.box.speaker_limit", 4, second)
+        set_setting("cfw.box.speaker_limit", 14, third)
+        cloud.script = answer_after_removal
+        set_setting("cloud.remote_hostname", "localhost")
+        set_setting("cloud.remote_port", cloud.port)
+        set_setting("cloud.enabled", True)
+        with ThreadPoolExecutor() as pool:
+            answer = pool.submit(freshness, boxes[1])
+            assert asked.wait(10)
+            assert api("POST", f"/api/settings/removeOverlay?overlay={first}")[0] == 200
+            removed.set()
+            assert speaker_limit(answer.result()) == 4
+        set_setting("cloud.enabled", False)
+        assert speaker_limit(freshness(boxes[2])) == 14
+        for box_id in (second, third):
+            assert api("POST", f"/api/settings/removeOverlay?overlay={box_id}")[0] == 200
+    finally:
+        removed.set()
+        set_setting("cloud.enabled", False)
+        for name in ("cloud.remote_hostname", "cloud.remote_port"):
+            reset_setting(name)
+        cloud.close()
+        for b in boxes:
+            b.close()
 
 
 def test_mqtt_led_slider_returns_from_an_unused_level(box_id):
@@ -981,6 +1081,8 @@ def test_switched_off_behaves_like_upstream(box, box_id):
     assert ota(box, BUILD)[0] == 200
     set_setting("cfw.enabled", False)
     other = cfw.box("deadbeefcf05")
+    boxes = Path(SANDBOX) / "config" / "cfw" / "boxes"
+    kept = boxes.rename(boxes.with_name("boxes-kept"))
     try:
         fields = {field for field, _ in freshness(box)}
         assert 101 not in fields and 100 not in fields and {3, 7} <= fields
@@ -991,10 +1093,10 @@ def test_switched_off_behaves_like_upstream(box, box_id):
         assert upload(cfw.slot_image(BUILD + 99), "beta")[0] == 404
         assert other.request("GET", "/v1/time")[0] == 200
         assert 101 not in {field for field, _ in freshness(other)}
-        boxes = Path(SANDBOX) / "config" / "cfw" / "boxes"
-        assert not any("deadbeefcf05" in path.name.lower() for path in boxes.glob("*.json"))
+        assert not boxes.exists()
     finally:
         other.close()
+        kept.rename(boxes)
         set_setting("cfw.enabled", True)
         api("POST", f"/api/cfw/deliver?overlay={box_id}", {"build": 0})
 

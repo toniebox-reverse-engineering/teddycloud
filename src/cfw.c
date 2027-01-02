@@ -15,6 +15,7 @@
 #include "mutex_manager.h"
 #include "os_port.h"
 #include "server_helpers.h"
+#include "toniebox_state.h"
 
 #define CFW_SYNC_INTERVAL 30
 #define CFW_SYNC_UNANSWERED_MAX 3
@@ -298,7 +299,7 @@ bool cfw_event_content(HttpConnection *connection, const char_t *uri, client_ctx
     static const char *languages[] = {"de", "en", "fr"};
     uint32_t language = settings->cfw.event_notice_language;
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(client_ctx->overlay_id));
     bool isCfw = box != NULL && box->isCfw;
     cfw_unlock();
     char *dir = isCfw ? NULL : cfw_dir(settings->internal.wwwdirfull, "");
@@ -445,10 +446,11 @@ static size_t content_tags(const char *contentDir, uint64_t **ruids)
 }
 
 /* the content folder is read outside the lock, once global resume for all tonies was on */
-static void content_refresh(settings_t *settings)
+static void content_refresh(const char *boxId)
 {
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    settings_t *settings = get_settings_ovl(boxId);
+    cfw_box_t *box = cfw_enabled(settings) ? cfw_box_get(settings) : NULL;
     bool due = box != NULL && (box->isCfw || box->helloValid) && global_resume_stamp() != 0 && time(NULL) - box->contentRead >= CFW_CONTENT_READ_INTERVAL && settings->internal.contentdirfull != NULL;
     char *contentDir = due ? custom_asprintf("%s", settings->internal.contentdirfull) : NULL;
     if (contentDir != NULL)
@@ -464,7 +466,7 @@ static void content_refresh(settings_t *settings)
     size_t count = content_tags(contentDir, &ruids);
     osFreeMem(contentDir);
     cfw_lock();
-    box = cfw_box_get(settings);
+    box = cfw_box_get(get_settings_ovl(boxId));
     if (box != NULL)
     {
         osFreeMem(box->contentRuids);
@@ -635,22 +637,19 @@ static void box_load(cfw_box_t *box)
     cJSON_Delete(json);
 }
 
-void cfw_box_seen(settings_t *settings, uint32_t build, uint32_t cfwBuild)
+void cfw_box_seen(const client_ctx_t *client_ctx, uint32_t build, uint32_t cfwBuild)
 {
-    if (!cfw_enabled(settings))
-    {
-        return;
-    }
     /* only the CFW sends X-CFW-Build, with its own build; without it the request is the original
        firmware's, with the build of its User-Agent (none for the ESP32) */
     bool isCfw = cfwBuild != 0;
     uint32_t version = isCfw ? cfwBuild : build;
+    cfw_lock();
+    settings_t *settings = get_settings_ovl(client_ctx->overlay_id);
     /* the box IC of the User-Agent, which a reload of the settings resets (cfw_box_platform) */
     settings_box_type ic = settings->internal.toniebox_firmware.boxIC;
     bool knownIc = ic == BOX_ESP32 || ic == BOX_CC3200 || ic == BOX_CC3235;
     bool esp32 = ic == BOX_ESP32;
-    cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_enabled(settings) ? cfw_box_get(settings) : NULL;
     if (box != NULL && (box->isCfw != isCfw || box->version != version || (knownIc && box->esp32 != esp32)))
     {
         if (box->isCfw != isCfw)
@@ -751,9 +750,13 @@ static cfw_box_t *box_by_id(const char *id)
 
 cfw_box_t *cfw_box_get(settings_t *settings)
 {
+    char id[CFW_BOX_ID_MAX];
+    /* a reload puts the default values in place first */
+    mutex_lock(MUTEX_SETTINGS);
     uint8_t number = settings->internal.overlayNumber;
-    const char *id = settings->internal.overlayUniqueId;
-    if (number == 0 || number >= MAX_OVERLAYS || id == NULL || id[0] == '\0')
+    osSnprintf(id, sizeof(id), "%s", settings->internal.overlayUniqueId);
+    mutex_unlock(MUTEX_SETTINGS);
+    if (number == 0 || number >= MAX_OVERLAYS || id[0] == '\0')
     {
         return NULL;
     }
@@ -768,7 +771,7 @@ cfw_box_t *cfw_box_get(settings_t *settings)
     }
     if (!box->loaded)
     {
-        osStrncpy(box->id, id, sizeof(box->id) - 1);
+        osStrcpy(box->id, id);
         box_load(box);
         box->loaded = true;
     }
@@ -948,7 +951,9 @@ static size_t global_body(settings_t *settings, uint8_t *body)
 static size_t global_file(cfw_box_t *box, settings_t *settings, uint8_t *file)
 {
     uint8_t body[sizeof(box->globalBody)];
+    mutex_lock(MUTEX_SETTINGS); /* a reload puts the default values in place first */
     size_t length = global_body(settings, body);
+    mutex_unlock(MUTEX_SETTINGS);
     if (length != box->globalLength || osMemcmp(body, box->globalBody, length) != 0)
     {
         osMemcpy(box->globalBody, body, length);
@@ -1093,15 +1098,16 @@ static bool append_file(uint8_t *buffer, size_t *length, size_t limit, uint64_t 
 
 size_t cfw_freshness_finalize(client_ctx_t *client_ctx, uint8_t *buffer, size_t length, size_t cap)
 {
-    settings_t *settings = client_ctx->settings;
-    if (!cfw_enabled(settings))
-    {
-        return length;
-    }
+    content_refresh(client_ctx->overlay_id);
     size_t limit = cap < CFW_ANSWER_LIMIT ? cap : CFW_ANSWER_LIMIT;
 
-    content_refresh(settings);
     cfw_lock();
+    settings_t *settings = get_settings_ovl(client_ctx->overlay_id);
+    if (!cfw_enabled(settings))
+    {
+        cfw_unlock();
+        return length;
+    }
     cfw_box_t *box = cfw_box_get(settings);
     /* a box that answered the hello takes its limits in steps from the global file */
     if (box != NULL && box->helloValid)
@@ -1193,11 +1199,11 @@ static void store_tag_report(cfw_box_t *box, uint64_t ruid, const uint8_t *body,
     known_set(box, ruid, timestamp);
 }
 
-static void reset_box_setting(const char *name, const char *overlay)
+static void reset_box_setting(const char *name, uint8_t overlay)
 {
-    setting_item_t *option = settings_get_by_name_ovl(name, overlay);
+    setting_item_t *option = settings_get_by_name_id(name, overlay);
     setting_item_t *global = settings_get_by_name(name);
-    if (option != NULL && global != NULL && option != global)
+    if (option != NULL && global != NULL)
     {
         overlay_settings_init_opt(option, global);
     }
@@ -1205,14 +1211,15 @@ static void reset_box_setting(const char *name, const char *overlay)
 
 /* the box changed its box-wide settings with an event tag: they become settings of this box; a record the
    box removed (mode clear) gives the box teddyCloud's value again */
-static void apply_global_report(settings_t *settings, const uint8_t *body, size_t length, uint32_t timestamp)
+static void apply_global_report(client_ctx_t *client_ctx, const uint8_t *body, size_t length, uint32_t timestamp)
 {
     if (length > CFW_GLOBAL_BODY_MAX)
     {
-        TRACE_WARNING("CFW: box %s reported box settings of %" PRIuSIZE " bytes, ignored\r\n", settings->internal.overlayUniqueId, length);
+        TRACE_WARNING("CFW: box %s reported box settings of %" PRIuSIZE " bytes, ignored\r\n", client_ctx->box_id, length);
         return;
     }
     cfw_lock();
+    settings_t *settings = get_settings_ovl(client_ctx->overlay_id);
     cfw_box_t *box = cfw_box_get(settings);
     uint8_t file[CFW_TBS_MAX];
     bool older = box == NULL || (global_file(box, settings, file) > 0 && box->globalTimestamp > timestamp);
@@ -1243,7 +1250,13 @@ static void apply_global_report(settings_t *settings, const uint8_t *body, size_
         {CFW_RECORD_IDLE_BATTERY, "cfw.box.idle_off_battery", false},
         {CFW_RECORD_IDLE_STATION, "cfw.box.idle_off_station", false},
     };
-    const char *overlay = settings->internal.overlayUniqueId;
+    cfw_lock(); /* no reload between the change and the save */
+    uint8_t overlay = settings_lock_box(client_ctx->overlay_id);
+    if (overlay == 0)
+    {
+        cfw_unlock();
+        return;
+    }
     for (size_t i = 0; i < sizeof(box_settings) / sizeof(box_settings[0]); i++)
     {
         if (box_settings[i].key >= CFW_RECORD_IDLE_BATTERY && !idleTimes)
@@ -1263,7 +1276,7 @@ static void apply_global_report(settings_t *settings, const uint8_t *body, size_
         if (value == NULL && box_settings[i].key >= CFW_RECORD_IDLE_BATTERY)
         {
             /* without the record the box keeps 10 minutes */
-            settings_set_unsigned_ovl(box_settings[i].name, 10, overlay);
+            settings_set_unsigned_id(box_settings[i].name, 10, overlay);
         }
         else if (value == NULL)
         {
@@ -1271,18 +1284,18 @@ static void apply_global_report(settings_t *settings, const uint8_t *body, size_
         }
         else if (box_settings[i].isBool)
         {
-            settings_set_bool_ovl(box_settings[i].name, value[0] != 0, overlay);
+            settings_set_bool_id(box_settings[i].name, value[0] != 0, overlay);
         }
         else
         {
-            settings_set_unsigned_ovl(box_settings[i].name, valueLength == 2 ? value[0] | (value[1] << 8) : value[0], overlay);
+            settings_set_unsigned_id(box_settings[i].name, valueLength == 2 ? value[0] | (value[1] << 8) : value[0], overlay);
         }
     }
+    settings_unlock_box();
     settings_save();
 
     /* the box holds the reported file; if the settings now differ, the next file gets a new time stamp */
-    cfw_lock();
-    box = cfw_box_get(settings);
+    box = cfw_box_get(get_settings_ovl(client_ctx->overlay_id));
     if (box != NULL)
     {
         osMemcpy(box->globalBody, body, length);
@@ -1293,7 +1306,7 @@ static void apply_global_report(settings_t *settings, const uint8_t *body, size_
         known_set(box, 0, timestamp);
     }
     cfw_unlock();
-    TRACE_INFO("CFW: box %s changed its box settings\r\n", overlay);
+    TRACE_INFO("CFW: box %s changed its box settings\r\n", client_ctx->box_id);
 }
 
 /* an old volume limit of 25/50/75/100 % as a step of the CFW: 6/9/12/15 */
@@ -1339,21 +1352,21 @@ static void show_settings_once(void)
 }
 
 /* the box's own old value becomes its own CFW box setting, and the old one is derived from that again */
-static bool take_over_box_setting(const char *overlay, const char *name, const char *cfwName)
+static bool take_over_box_setting(uint8_t overlay, const char *name, const char *cfwName)
 {
-    setting_item_t *option = settings_get_by_name_ovl(name, overlay);
-    setting_item_t *cfwOption = settings_get_by_name_ovl(cfwName, overlay);
+    setting_item_t *option = settings_get_by_name_id(name, overlay);
+    setting_item_t *cfwOption = settings_get_by_name_id(cfwName, overlay);
     if (option == NULL || cfwOption == NULL || !option->overlayed || cfwOption->overlayed)
     {
         return false;
     }
     if (option->type == TYPE_BOOL)
     {
-        settings_set_bool_ovl(cfwName, !settings_get_bool_ovl(name, overlay), overlay);
+        settings_set_bool_id(cfwName, !settings_get_bool_id(name, overlay), overlay);
     }
     else
     {
-        settings_set_unsigned_ovl(cfwName, volume_step(settings_get_unsigned_ovl(name, overlay)), overlay);
+        settings_set_unsigned_id(cfwName, volume_step(settings_get_unsigned_id(name, overlay)), overlay);
     }
     overlay_settings_init_opt(option, settings_get_by_name(name));
     return true;
@@ -1361,21 +1374,27 @@ static bool take_over_box_setting(const char *overlay, const char *name, const c
 
 /* like show_settings_once for the global values: a box's own volume limits and "slap to skip" are
    taken over when it runs the CFW */
-static void take_over_box_settings(settings_t *settings)
+static void take_over_box_settings(client_ctx_t *client_ctx)
 {
-    if (settings->internal.overlayNumber == 0 || (!get_settings()->cfw.show_box_settings && !settings->cfw.force_box_settings))
+    bool changed = false;
+    cfw_lock(); /* no reload between the change and the save */
+    uint8_t overlay = settings_lock_box(client_ctx->overlay_id);
+    if (overlay != 0)
     {
-        return;
+        if (get_settings()->cfw.show_box_settings || get_settings_id(overlay)->cfw.force_box_settings)
+        {
+            changed = take_over_box_setting(overlay, "toniebox.max_vol_spk", "cfw.box.speaker_limit");
+            changed |= take_over_box_setting(overlay, "toniebox.max_vol_hdp", "cfw.box.headphone_limit");
+            changed |= take_over_box_setting(overlay, "toniebox.slap_enabled", "cfw.box.slap_lock");
+        }
+        settings_unlock_box();
     }
-    const char *overlay = settings->internal.overlayUniqueId;
-    bool changed = take_over_box_setting(overlay, "toniebox.max_vol_spk", "cfw.box.speaker_limit");
-    changed |= take_over_box_setting(overlay, "toniebox.max_vol_hdp", "cfw.box.headphone_limit");
-    changed |= take_over_box_setting(overlay, "toniebox.slap_enabled", "cfw.box.slap_lock");
     if (changed)
     {
         settings_save();
-        TRACE_INFO("CFW: box %s keeps its own volume limits and slap setting as CFW box settings\r\n", overlay);
+        TRACE_INFO("CFW: box %s keeps its own volume limits and slap setting as CFW box settings\r\n", client_ctx->box_id);
     }
+    cfw_unlock();
 }
 
 /* a new start of the box ends the hello of the last one; the sequence numbers start at 1 at
@@ -1631,16 +1650,11 @@ static void record_position(cfw_box_t *box, const TonieRtnlLog2 *log2, cfw_recor
 }
 
 /* outside the lock: the battery model of the box when it has none loaded yet */
-static cfw_battery_model_t *battery_model_preload(settings_t *settings)
+static cfw_battery_model_t *battery_model_preload(const char *boxId)
 {
-    char boxId[CFW_BOX_ID_MAX];
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(boxId));
     bool load = box != NULL && box->batteryModel == NULL;
-    if (load)
-    {
-        osStrcpy(boxId, box->id);
-    }
     cfw_unlock();
     return load ? cfw_battery_load(boxId) : NULL;
 }
@@ -1671,18 +1685,18 @@ static void record_battery(cfw_box_t *box, settings_t *settings, const TonieRtnl
 
 void cfw_rtnl_record(client_ctx_t *client_ctx, const TonieRtnlLog2 *log2)
 {
-    settings_t *settings = client_ctx->settings;
-    if (!cfw_enabled(settings))
+    if (!cfw_enabled(get_settings_ovl(client_ctx->overlay_id)))
     {
         return;
     }
     const uint8_t *payload = log2->field6.data;
     size_t length = log2->field6.len;
     bool batteryReport = log2->function_group == CFW_LOG_GROUP && log2->function == CFW_FUNC_BATTERY;
-    cfw_battery_model_t *loadedModel = batteryReport ? battery_model_preload(settings) : NULL;
+    cfw_battery_model_t *loadedModel = batteryReport ? battery_model_preload(client_ctx->overlay_id) : NULL;
     cfw_record_outcome_t out = {0};
 
     cfw_lock();
+    settings_t *settings = get_settings_ovl(client_ctx->overlay_id);
     cfw_box_t *box = cfw_box_get(settings);
     if (box == NULL)
     {
@@ -1755,7 +1769,7 @@ void cfw_rtnl_record(client_ctx_t *client_ctx, const TonieRtnlLog2 *log2)
     }
     if (out.globalLength > 0)
     {
-        apply_global_report(settings, out.globalBody, out.globalLength, out.globalTimestamp);
+        apply_global_report(client_ctx, out.globalBody, out.globalLength, out.globalTimestamp);
     }
     if (out.eventName != NULL)
     {
@@ -1764,21 +1778,21 @@ void cfw_rtnl_record(client_ctx_t *client_ctx, const TonieRtnlLog2 *log2)
     if (out.hello)
     {
         show_settings_once();
-        take_over_box_settings(settings);
+        take_over_box_settings(client_ctx);
     }
 }
 
-uint_t cfw_remote_send(settings_t *settings, uint8_t command, const uint8_t *args, size_t argsLength, char *message, size_t messageSize)
+uint_t cfw_remote_send(const char *boxId, uint8_t command, const uint8_t *args, size_t argsLength, char *message, size_t messageSize)
 {
+    uint_t status = 409;
+    cfw_lock();
+    settings_t *settings = get_settings_ovl(boxId);
+    cfw_box_t *box = cfw_box_get(settings);
     if (!cfw_enabled(settings) || !settings->cfw.remote_control)
     {
         osSnprintf(message, messageSize, "remote control is switched off for this box");
-        return 409;
     }
-    uint_t status = 409;
-    cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
-    if (box == NULL || !box->helloValid)
+    else if (box == NULL || !box->helloValid)
     {
         osSnprintf(message, messageSize, "the box is not connected with the custom firmware");
     }
@@ -1942,10 +1956,10 @@ static size_t next_frame(cfw_box_t *box, settings_t *settings, bool received, ui
 }
 
 /* a frame that could not be sent waits for the next connection of the box */
-static void resend_later(settings_t *settings, const HttpConnection *connection, const cfw_remote_t *sent)
+static void resend_later(const HttpConnection *connection, const cfw_remote_t *sent)
 {
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(connection->private.client_ctx.overlay_id));
     if (box != NULL && box->connection == connection)
     {
         box->connection = NULL;
@@ -1965,8 +1979,8 @@ static void resend_later(settings_t *settings, const HttpConnection *connection,
 
 void cfw_rtnl_poll(HttpConnection *connection, bool received)
 {
-    settings_t *settings = connection->private.client_ctx.settings;
-    if (settings == NULL || !cfw_enabled(settings))
+    client_ctx_t *client_ctx = &connection->private.client_ctx;
+    if (client_ctx->settings == NULL || !cfw_enabled(get_settings_ovl(client_ctx->overlay_id)))
     {
         return;
     }
@@ -1974,10 +1988,11 @@ void cfw_rtnl_poll(HttpConnection *connection, bool received)
     size_t frameLength = 0;
     cfw_remote_t sent = {0};
 
-    content_refresh(settings);
+    content_refresh(client_ctx->overlay_id);
     cfw_lock();
+    settings_t *settings = get_settings_ovl(client_ctx->overlay_id);
     cfw_box_t *box = cfw_box_get(settings);
-    if (box != NULL && (box->helloValid || box->isCfw))
+    if (box != NULL && (box->helloValid || box->isCfw) && !tbs_box_moved(client_ctx))
     {
         /* a new connection may get the slot of the last one */
         if (received && (box->connection != connection || connection->private.newConnection))
@@ -2004,7 +2019,7 @@ void cfw_rtnl_poll(HttpConnection *connection, bool received)
         if (err != NO_ERROR)
         {
             TRACE_WARNING("CFW: sending command %u failed: %s\r\n", sent.command, error2text(err));
-            resend_later(settings, connection, &sent);
+            resend_later(connection, &sent);
         }
     }
 }

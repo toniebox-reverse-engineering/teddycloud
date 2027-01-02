@@ -9,6 +9,10 @@
 #include "handler.h"
 #include "proto/toniebox.pb.rtnl.pb-c.h"
 
+/* While it is held, no reload of the settings moves a box to another overlay, so an overlay looked up by its id
+   stays that of the box. Taken before MUTEX_SETTINGS. */
+void cfw_lock(void);
+void cfw_unlock(void);
 /* cfw.enabled of a box: its overlay can switch it off, but not on */
 bool cfw_enabled(const settings_t *settings);
 /* the LED levels of toniebox.led that only the CFW knows */
@@ -37,10 +41,10 @@ bool cfw_event_content(HttpConnection *connection, const char_t *uri, client_ctx
 /* an accepted request of the box: the header X-CFW-Build (cfwBuild, 0: none) tells that it comes from the CFW
    and its build; a request without it comes from the original firmware, whose build is
    that of its User-Agent (build, TB/, 0: none) */
-void cfw_box_seen(settings_t *settings, uint32_t build, uint32_t cfwBuild);
+void cfw_box_seen(const client_ctx_t *client_ctx, uint32_t build, uint32_t cfwBuild);
 /* queues a remote command for the box (CFW_CMD_*), from the API or MQTT; the HTTP status of the
    outcome (200 queued, 409 switched off or not connected, 429 queue full) with its text in message */
-uint_t cfw_remote_send(settings_t *settings, uint8_t command, const uint8_t *args, size_t argsLength, char *message, size_t messageSize);
+uint_t cfw_remote_send(const char *boxId, uint8_t command, const uint8_t *args, size_t argsLength, char *message, size_t messageSize);
 bool cfw_ota_request(HttpConnection *connection, const char_t *uri, client_ctx_t *client_ctx, uint32_t fileId, uint32_t currentVersion, error_t *result);
 
 error_t handleApiCfwBoxes(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx);

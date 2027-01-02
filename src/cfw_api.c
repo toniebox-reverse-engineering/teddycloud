@@ -109,10 +109,10 @@ static bool json_uint(const cJSON *item, uint32_t max, uint32_t *value)
     return true;
 }
 
-static settings_t *query_box(const char *queryString)
+/* only after the body is read: another box may be removed meanwhile, which moves the settings of this one */
+static settings_t *query_box(const char *queryString, char boxId[CFW_BOX_ID_MAX])
 {
-    char overlay[64];
-    uint8_t id = queryGet(queryString, "overlay", overlay, sizeof(overlay)) ? get_overlay_id(overlay) : 0;
+    uint8_t id = queryGet(queryString, "overlay", boxId, CFW_BOX_ID_MAX) ? get_overlay_id(boxId) : 0;
     return id > 0 ? get_settings_id(id) : NULL;
 }
 
@@ -315,32 +315,22 @@ error_t handleApiCfwBoxes(HttpConnection *connection, const char_t *uri, const c
     for (uint8_t i = 1; i < MAX_OVERLAYS; i++)
     {
         settings_t *settings = get_settings_id(i);
-        if (!settings->internal.config_used)
-        {
-            continue;
-        }
         cfw_lock();
-        cfw_box_t *found = cfw_box_get(settings);
-        cfw_box_t box;
-        if (found != NULL)
-        {
-            box = *found;
-            box.known = NULL;
-            box.batteryModel = NULL; /* only the result is read here */
-        }
-        bool online = found != NULL && cfw_box_online(found);
-        cfw_unlock();
+        cfw_box_t *found = settings->internal.config_used ? cfw_box_get(settings) : NULL;
         if (found == NULL)
         {
+            cfw_unlock();
             continue;
         }
+        cfw_box_t box = *found;
+        box.known = NULL;
+        box.batteryModel = NULL; /* only the result is read here */
 
         cJSON *entry = cJSON_CreateObject();
         cJSON_AddStringToObject(entry, "id", box.id);
         cJSON_AddStringToObject(entry, "commonName", settings->commonName ? settings->commonName : "");
         cJSON_AddStringToObject(entry, "boxName", settings->boxName ? settings->boxName : "");
         cJSON_AddBoolToObject(entry, "isCfw", box.isCfw);
-        cJSON_AddStringToObject(entry, "platform", cfw_box_platform(settings));
         cJSON_AddNumberToObject(entry, "esp32Delivered", box.esp32Delivered);
         cJSON_AddNumberToObject(entry, "pageVersion", box.pageVersion);
         cJSON_AddNumberToObject(entry, "version", box.version);
@@ -352,7 +342,7 @@ error_t handleApiCfwBoxes(HttpConnection *connection, const char_t *uri, const c
         cJSON_AddNumberToObject(entry, "rolledBackTime", (double)box.rolledBackTime);
         cJSON_AddNumberToObject(entry, "helloTime", (double)box.helloTime);
         cJSON_AddBoolToObject(entry, "helloValid", box.helloValid);
-        cJSON_AddBoolToObject(entry, "online", online);
+        cJSON_AddBoolToObject(entry, "online", cfw_box_online(found));
         cJSON_AddNumberToObject(entry, "lastOfferedBuild", box.offeredBuild);
         cJSON_AddNumberToObject(entry, "lastOfferTime", (double)box.offerTime);
         cJSON_AddBoolToObject(entry, "showBattery", settings->cfw.show_battery);
@@ -389,7 +379,9 @@ error_t handleApiCfwBoxes(HttpConnection *connection, const char_t *uri, const c
         cJSON_AddStringToObject(update, "mode", settings->cfw.update.mode == 1 ? "automatic" : "manual");
         cJSON_AddNumberToObject(update, "target", settings->cfw.update.target ? strtoul(settings->cfw.update.target, NULL, 10) : 0);
         cJSON_AddBoolToObject(update, "allowRolledBack", settings->cfw.update.allow_rolled_back);
-        cJSON_AddNumberToObject(update, "next", box.isCfw ? cfw_firmware_choose(settings, &box, box.version) : 0);
+        cfw_unlock();
+        cJSON_AddStringToObject(entry, "platform", cfw_box_platform(box.id));
+        cJSON_AddNumberToObject(update, "next", box.isCfw ? cfw_firmware_choose(&box, box.version) : 0);
         cJSON_AddItemToArray(list, entry);
     }
     return send_json(connection, json, 200);
@@ -450,20 +442,13 @@ error_t handleApiCfwBattery(HttpConnection *connection, const char_t *uri, const
     {
         return send_disabled(connection);
     }
-    settings_t *settings = query_box(queryString);
+    char boxId[CFW_BOX_ID_MAX];
+    settings_t *settings = query_box(queryString, boxId);
     if (settings == NULL)
     {
         return send_message(connection, 404, "box not found");
     }
-    cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
-    char id[sizeof(box->id)] = "";
-    if (box != NULL)
-    {
-        osStrcpy(id, box->id);
-    }
-    cfw_unlock();
-    char *path = id[0] ? cfw_battery_path(id, ".csv") : NULL;
+    char *path = cfw_battery_path(boxId, ".csv");
     size_t length = 0;
     uint8_t *data = path ? cfw_read_file(path, 8 * 1024 * 1024, &length) : NULL;
     osFreeMem(path);
@@ -659,7 +644,7 @@ static uint32_t library_audio_id(const char *source)
 
 /* a hidden content entry of its own per audio id, so the box never plays an older cached content
    under that RUID */
-static bool virtual_tonie(settings_t *settings, const char *file, uint8_t args[8], char *message, size_t messageSize)
+static bool virtual_tonie(const char *boxId, const char *file, uint8_t args[8], char *message, size_t messageSize)
 {
     char *source = custom_asprintf("lib://%s", file[0] == '/' ? file + 1 : file);
     uint32_t audioId = library_audio_id(source);
@@ -671,7 +656,7 @@ static bool virtual_tonie(settings_t *settings, const char *file, uint8_t args[8
     {
         char ruid[17];
         osSnprintf(ruid, sizeof(ruid), "%08" PRIx32 CFW_VIRTUAL_RUID_SUFFIX, audioId);
-        tonie_info_t *info = getTonieInfoFromRuid(ruid, true, settings);
+        tonie_info_t *info = getTonieInfoFromRuid(ruid, true, get_settings_ovl(boxId));
         if (osStrcmp(info->json.source, source) || !info->json.nocloud || !info->json.hide)
         {
             osFreeMem(info->json.source);
@@ -690,7 +675,7 @@ static bool virtual_tonie(settings_t *settings, const char *file, uint8_t args[8
     return audioId != 0;
 }
 
-static int remote_command(settings_t *settings, const cJSON *json, uint8_t *args, size_t *argsLength, char *message, size_t messageSize)
+static int remote_command(const char *boxId, const cJSON *json, uint8_t *args, size_t *argsLength, char *message, size_t messageSize)
 {
     const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json, "command"));
     int command = -1;
@@ -723,7 +708,7 @@ static int remote_command(settings_t *settings, const cJSON *json, uint8_t *args
     else if (command == CFW_CMD_PLAY && file != NULL)
     {
         *argsLength = 8;
-        command = virtual_tonie(settings, file, args, message, messageSize) ? command : -1;
+        command = virtual_tonie(boxId, file, args, message, messageSize) ? command : -1;
     }
     else if (command == CFW_CMD_PLAY && !cfw_parse_ruid(ruidText, &ruid))
     {
@@ -744,22 +729,24 @@ error_t handleApiCfwRemote(HttpConnection *connection, const char_t *uri, const 
     {
         return send_disabled(connection);
     }
-    settings_t *settings = query_box(queryString);
+    cJSON *json = read_body_json(connection);
+    char boxId[CFW_BOX_ID_MAX];
+    settings_t *settings = query_box(queryString, boxId);
     if (settings == NULL)
     {
+        cJSON_Delete(json);
         return send_message(connection, 404, "box not found");
     }
-    cJSON *json = read_body_json(connection);
     uint8_t args[8];
     size_t argsLength = 0;
     char message[128] = "invalid JSON";
-    int command = json ? remote_command(settings, json, args, &argsLength, message, sizeof(message)) : -1;
+    int command = json ? remote_command(boxId, json, args, &argsLength, message, sizeof(message)) : -1;
     cJSON_Delete(json);
     if (command < 0)
     {
         return send_message(connection, 400, message);
     }
-    uint_t status = cfw_remote_send(settings, (uint8_t)command, args, argsLength, message, sizeof(message));
+    uint_t status = cfw_remote_send(boxId, (uint8_t)command, args, argsLength, message, sizeof(message));
     return send_message(connection, status, message);
 }
 
@@ -810,13 +797,15 @@ error_t handleApiCfwStatus(HttpConnection *connection, const char_t *uri, const 
     {
         return send_disabled(connection);
     }
-    settings_t *settings = query_box(queryString);
+    char boxId[CFW_BOX_ID_MAX];
+    settings_t *settings = query_box(queryString, boxId);
     if (settings == NULL)
     {
         return send_message(connection, 404, "box not found");
     }
     cJSON *json = cJSON_CreateObject();
     cfw_lock();
+    settings = get_settings_ovl(boxId);
     cfw_box_t *box = cfw_box_get(settings);
     if (box != NULL)
     {
@@ -1152,17 +1141,19 @@ error_t handleApiCfwFirmwareGithubDownload(HttpConnection *connection, const cha
 }
 
 /* why an assigned image is not offered to the box; NULL: it is */
-static const char *deliver_blocker(settings_t *settings, uint32_t build)
+static const char *deliver_blocker(const char *boxId, uint32_t build)
 {
-    if (!settings->cfw.update.enabled)
-    {
-        return "assigned, but \"Firmware update\" is off for this box, so it is not offered";
-    }
     cfw_lock();
+    settings_t *settings = get_settings_ovl(boxId);
+    bool enabled = settings->cfw.update.enabled;
     cfw_box_t *box = cfw_box_get(settings);
     bool running = box != NULL && box->isCfw && box->version == build;
     bool rolledBack = box != NULL && !settings->cfw.update.allow_rolled_back && cfw_box_is_rolled_back(box, build);
     cfw_unlock();
+    if (!enabled)
+    {
+        return "assigned, but \"Firmware update\" is off for this box, so it is not offered";
+    }
     if (running)
     {
         return "assigned; the box already runs this image";
@@ -1182,12 +1173,14 @@ error_t handleApiCfwDeliver(HttpConnection *connection, const char_t *uri, const
     {
         return send_disabled(connection);
     }
-    settings_t *settings = query_box(queryString);
+    cJSON *json = read_body_json(connection);
+    char boxId[CFW_BOX_ID_MAX];
+    settings_t *settings = query_box(queryString, boxId);
     if (settings == NULL)
     {
+        cJSON_Delete(json);
         return send_message(connection, 404, "box not found");
     }
-    cJSON *json = read_body_json(connection);
     uint32_t build;
     bool hasBuild = json != NULL && cJSON_GetObjectItemCaseSensitive(json, "build") != NULL;
     bool valid = body_build(json, &build);
@@ -1196,45 +1189,43 @@ error_t handleApiCfwDeliver(HttpConnection *connection, const char_t *uri, const
     if (!hasBuild && now)
     {
         char message[128];
-        uint_t status = cfw_remote_send(settings, CFW_CMD_UPDATE_CHECK, NULL, 0, message, sizeof(message));
+        uint_t status = cfw_remote_send(boxId, CFW_CMD_UPDATE_CHECK, NULL, 0, message, sizeof(message));
         return send_message(connection, status, status == 200 ? "the box checks for an update now" : message);
     }
+    const char *platform = cfw_box_platform(boxId);
     cfw_image_t image;
-    if (!valid || (build != 0 && !cfw_firmware_get(cfw_box_platform(settings), build, &image)))
+    if (!valid || (build != 0 && !cfw_firmware_get(platform, build, &image)))
     {
         return send_message(connection, 404, "image not found");
     }
-    if (build != 0 && osStrcmp(image.platform, cfw_box_platform(settings)) != 0)
+    if (build != 0 && osStrcmp(image.platform, platform) != 0)
     {
         return send_message(connection, 409, "the image is for another box platform");
     }
     /* a new assignment may be delivered to the original firmware of an ESP32 box once more */
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(boxId));
     if (box != NULL && box->esp32Delivered != 0)
     {
         box->esp32Delivered = 0;
         cfw_box_save(box);
     }
     cfw_unlock();
-    char value[16] = "";
-    if (build != 0)
+    if (!cfw_firmware_assign(boxId, build))
     {
-        osSnprintf(value, sizeof(value), "%" PRIu32, build);
+        return send_message(connection, 404, "box not found");
     }
-    settings_set_string_ovl("cfw.update.target", value, settings->internal.overlayUniqueId);
-    settings_save();
     if (build == 0)
     {
         return send_message(connection, 200, "assignment removed");
     }
-    const char *blocker = deliver_blocker(settings, build);
+    const char *blocker = deliver_blocker(boxId, build);
     if (blocker != NULL)
     {
         return send_message(connection, 200, blocker);
     }
 
     char message[128];
-    bool checking = now && cfw_remote_send(settings, CFW_CMD_UPDATE_CHECK, NULL, 0, message, sizeof(message)) == 200;
+    bool checking = now && cfw_remote_send(boxId, CFW_CMD_UPDATE_CHECK, NULL, 0, message, sizeof(message)) == 200;
     return send_message(connection, 200, checking ? "assigned; the box checks for the update now" : "assigned; the box takes it at its next start");
 }

@@ -602,7 +602,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
 
         if (boxSeen)
         {
-            cfw_box_seen(client_ctx->settings, boxBuild, connection->request.cfwBuild);
+            cfw_box_seen(client_ctx, boxBuild, connection->request.cfwBuild);
         }
 
         if (!connection->private.api_access_only && !osStrcasecmp(connection->request.method, "OPTIONS"))

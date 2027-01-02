@@ -864,32 +864,46 @@ bool cfw_firmware_delete(const char *platform, uint32_t build)
 
 /* from the User-Agent of the current start; without one (the settings were reloaded since) the platform the box
    was last seen with. Not to be called with the CFW lock held. */
-const char *cfw_box_platform(settings_t *settings)
+const char *cfw_box_platform(const char *boxId)
 {
+    cfw_lock();
+    settings_t *settings = get_settings_ovl(boxId);
     settings_box_type ic = settings->internal.toniebox_firmware.boxIC;
     bool esp32 = ic == BOX_ESP32;
     if (ic == BOX_UNKNOWN)
     {
-        cfw_lock();
         cfw_box_t *box = cfw_box_get(settings);
         esp32 = box != NULL && box->esp32;
-        cfw_unlock();
     }
+    cfw_unlock();
     return esp32 ? CFW_PLATFORM_ESP32 : CFW_PLATFORM_CC3200;
 }
 
-/* the image for item 3, of the box's platform; 0: none */
-uint32_t cfw_firmware_choose(settings_t *settings, const cfw_box_t *box, uint32_t currentVersion)
+static settings_cfw_update_t update_settings(const char *boxId)
 {
-    if (!settings->cfw.update.enabled)
+    settings_cfw_update_t update = {0};
+    uint8_t overlay = settings_lock_box(boxId);
+    if (overlay != 0)
+    {
+        update = get_settings_id(overlay)->cfw.update;
+        settings_unlock_box();
+    }
+    return update;
+}
+
+/* the image for item 3, of the box's platform; 0: none */
+uint32_t cfw_firmware_choose(const cfw_box_t *box, uint32_t currentVersion)
+{
+    settings_cfw_update_t update = update_settings(box->id);
+    if (!update.enabled)
     {
         return 0;
     }
-    bool allowRolledBack = settings->cfw.update.allow_rolled_back;
-    const char *platform = cfw_box_platform(settings);
+    bool allowRolledBack = update.allow_rolled_back;
+    const char *platform = cfw_box_platform(box->id);
 
     /* manual delivery: the image assigned to the box, an older one included */
-    const char *target = settings->cfw.update.target;
+    const char *target = update.target;
     if (target != NULL && target[0] != '\0')
     {
         uint32_t build = (uint32_t)strtoul(target, NULL, 10);
@@ -900,7 +914,7 @@ uint32_t cfw_firmware_choose(settings_t *settings, const cfw_box_t *box, uint32_
     }
 
     /* automatic delivery: the newest newer image of the box's channel or of a more stable one */
-    if (settings->cfw.update.mode != 1 || settings->cfw.update.channel == CFW_CHANNEL_NONE)
+    if (update.mode != 1 || update.channel == CFW_CHANNEL_NONE)
     {
         return 0;
     }
@@ -909,7 +923,7 @@ uint32_t cfw_firmware_choose(settings_t *settings, const cfw_box_t *box, uint32_
     uint32_t chosen = 0;
     for (size_t i = 0; i < count && chosen == 0; i++)
     {
-        bool inChannel = images[i].channel != CFW_CHANNEL_NONE && images[i].channel <= settings->cfw.update.channel &&
+        bool inChannel = images[i].channel != CFW_CHANNEL_NONE && images[i].channel <= update.channel &&
                          osStrcmp(images[i].platform, platform) == 0 && !images[i].original;
         if (inChannel && images[i].build > currentVersion && (allowRolledBack || !cfw_box_is_rolled_back(box, images[i].build)))
         {
@@ -966,11 +980,12 @@ static bool not_modified(HttpConnection *connection, error_t *result)
 /* the setup page (CFW_OTA_SETUP_PAGE): the page that came with the firmware the box runs, else
    the default page, when its version differs from the box's and the firmware the box runs is not older
    than the one the page needs (its cfw-page-requires; a firmware not in the library counts as new enough) */
-static bool page_request(HttpConnection *connection, const char_t *uri, settings_t *settings, uint32_t build, uint32_t currentVersion, error_t *result)
+static bool page_request(HttpConnection *connection, const char_t *uri, bool updateAllowed, uint32_t build, uint32_t currentVersion, error_t *result)
 {
-    const char *platform = cfw_box_platform(settings);
+    const char *boxId = connection->private.client_ctx.overlay_id;
+    const char *platform = cfw_box_platform(boxId);
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(boxId));
     if (box != NULL && box->pageVersion != currentVersion)
     {
         box->pageVersion = currentVersion;
@@ -984,7 +999,7 @@ static bool page_request(HttpConnection *connection, const char_t *uri, settings
         path = default_page_path();
     }
     size_t size = 0;
-    uint8_t *data = (path != NULL && settings->cfw.setup_page_update) ? cfw_read_file(path, CFW_PAGE_MAX, &size) : NULL;
+    uint8_t *data = (path != NULL && updateAllowed) ? cfw_read_file(path, CFW_PAGE_MAX, &size) : NULL;
     bool offer = data != NULL && size > 0 && cfw_page_version(data, size) != currentVersion;
     char required[32];
     cfw_image_t running;
@@ -1009,7 +1024,7 @@ static bool page_request(HttpConnection *connection, const char_t *uri, settings
             /* the box installs it without a restart: it has that page from now on, and reports the
                truth at its next start */
             cfw_lock();
-            box = cfw_box_get(settings);
+            box = cfw_box_get(get_settings_ovl(boxId));
             if (box != NULL)
             {
                 box->pageVersion = offered;
@@ -1089,12 +1104,31 @@ static char *esp32_body(uint32_t build, const char *host, uint16_t port)
     return path;
 }
 
+bool cfw_firmware_assign(const char *boxId, uint32_t build)
+{
+    char target[16] = "";
+    if (build != 0)
+    {
+        osSnprintf(target, sizeof(target), "%" PRIu32, build);
+    }
+    cfw_lock(); /* no reload between the change and the save */
+    uint8_t overlay = settings_lock_box(boxId);
+    if (overlay != 0)
+    {
+        settings_set_string_id("cfw.update.target", target, overlay);
+        settings_unlock_box();
+        settings_save();
+    }
+    cfw_unlock();
+    return overlay != 0;
+}
+
 /* the original firmware asks after its image was delivered to the custom firmware: the return is done,
    the assignment goes, so that a later installation of the custom firmware is not undone */
-static void esp32_returned(settings_t *settings, uint32_t build)
+static void esp32_returned(client_ctx_t *client_ctx, uint32_t build)
 {
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(client_ctx->overlay_id));
     bool returned = box != NULL && box->offeredBuild == build;
     if (returned)
     {
@@ -1106,29 +1140,28 @@ static void esp32_returned(settings_t *settings, uint32_t build)
     cfw_unlock();
     if (returned)
     {
-        settings_set_string_ovl("cfw.update.target", "", settings->internal.overlayUniqueId);
-        settings_save();
+        cfw_firmware_assign(client_ctx->overlay_id, 0);
     }
 }
 
 /* item 3 asked by the original firmware of an ESP32 box: the image assigned to the box, at most CFW_OFFER_ATTEMPTS times,
    with the server block holding the server the box asked; false: not handled here */
-static bool esp32_install_request(HttpConnection *connection, const char_t *uri, settings_t *settings, error_t *result)
+static bool esp32_install_request(HttpConnection *connection, const char_t *uri, error_t *result)
 {
-    const char *target = settings->cfw.update.target;
-    uint32_t build = target != NULL ? (uint32_t)strtoul(target, NULL, 10) : 0;
+    settings_cfw_update_t update = update_settings(connection->private.client_ctx.overlay_id);
+    uint32_t build = update.target != NULL ? (uint32_t)strtoul(update.target, NULL, 10) : 0;
     cfw_image_t image;
-    if (!settings->cfw.update.enabled || build == 0 || !cfw_firmware_get(CFW_PLATFORM_ESP32, build, &image))
+    if (!update.enabled || build == 0 || !cfw_firmware_get(CFW_PLATFORM_ESP32, build, &image))
     {
         return false;
     }
     if (image.original)
     {
-        esp32_returned(settings, build);
+        esp32_returned(&connection->private.client_ctx, build);
         return false; /* the original firmware's own update check */
     }
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(connection->private.client_ctx.overlay_id));
     bool delivered = box != NULL && box->esp32Delivered == build;
     if (box != NULL && delivered && box->offeredBuild == build)
     {
@@ -1165,7 +1198,7 @@ static bool esp32_install_request(HttpConnection *connection, const char_t *uri,
         return false;
     }
     cfw_lock();
-    box = cfw_box_get(settings);
+    box = cfw_box_get(get_settings_ovl(connection->private.client_ctx.overlay_id));
     if (box != NULL)
     {
         if (box->offeredBuild != build)
@@ -1189,11 +1222,11 @@ static bool esp32_install_request(HttpConnection *connection, const char_t *uri,
 
 bool cfw_ota_request(HttpConnection *connection, const char_t *uri, client_ctx_t *client_ctx, uint32_t fileId, uint32_t currentVersion, error_t *result)
 {
-    settings_t *settings = client_ctx->settings;
+    settings_t *settings = get_settings_ovl(client_ctx->overlay_id);
     /* the setup page is asked by the CFW only; without X-CFW-Build it is the original firmware's request */
     if (fileId == CFW_OTA_SETUP_PAGE && cfw_enabled(settings) && connection->request.cfwBuild != 0)
     {
-        return page_request(connection, uri, settings, connection->request.cfwBuild, currentVersion, result);
+        return page_request(connection, uri, settings->cfw.setup_page_update, connection->request.cfwBuild, currentVersion, result);
     }
     const char *ua = connection->request.userAgent;
     bool esp32Ua = ua != NULL && osStrncmp(ua, CFW_ESP32_PROJECT_ORIGINAL "/", osStrlen(CFW_ESP32_PROJECT_ORIGINAL "/")) == 0;
@@ -1204,7 +1237,7 @@ bool cfw_ota_request(HttpConnection *connection, const char_t *uri, client_ctx_t
     bool ownRequest = cfwBuild != 0 && (fileId == CFW_OTA_SETUP_PAGE || esp32Ua);
     if (fileId == OTA_FIRMWARE_EU && cfw_enabled(settings) && cfwBuild == 0 && esp32Ua)
     {
-        return esp32_install_request(connection, uri, settings, result);
+        return esp32_install_request(connection, uri, result);
     }
     /* the CFW cannot install items 4, 5 and 6, and an offer of one would end its update check before item 3 */
     if (fileId >= OTA_SERVICEPACK_CC3200 && fileId <= OTA_SFX_BIN && cfw_enabled(settings) && cfwBuild != 0)
@@ -1219,9 +1252,9 @@ bool cfw_ota_request(HttpConnection *connection, const char_t *uri, client_ctx_t
     }
     currentVersion = cfwBuild;
 
-    const char *platform = cfw_box_platform(settings);
+    const char *platform = cfw_box_platform(client_ctx->overlay_id);
     cfw_lock();
-    cfw_box_t *box = cfw_box_get(settings);
+    cfw_box_t *box = cfw_box_get(get_settings_ovl(client_ctx->overlay_id));
     if (box == NULL)
     {
         cfw_unlock();
@@ -1241,10 +1274,10 @@ bool cfw_ota_request(HttpConnection *connection, const char_t *uri, client_ctx_t
     cfw_box_t state = *box;
     cfw_unlock();
 
-    uint32_t build = cfw_firmware_choose(settings, &state, currentVersion);
+    uint32_t build = cfw_firmware_choose(&state, currentVersion);
 
     cfw_lock();
-    box = cfw_box_get(settings);
+    box = cfw_box_get(get_settings_ovl(state.id));
     if (box != NULL && build != 0 && build != box->offeredBuild)
     {
         box->offeredBuild = build;
