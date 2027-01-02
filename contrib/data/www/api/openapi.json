@@ -4,7 +4,7 @@
     "title": "TeddyCloud API",
     "version": "1.0.0",
     "summary": "HTTP API of the TeddyCloud web interface (/api routes).",
-    "description": "This document describes every route under `/api` that the TeddyCloud server\nregisters in `src/server.c`. It is the basis for tooling such as an MCP server.\n\nConventions used throughout:\n\n- Routes are matched by prefix on the server. A route such as `/api/trigger`\n  accepts `/api/triggerExit`, so each trigger action is listed as its own path.\n  An unknown trigger action answers 200 with the body `FAILED`.\n- Query parameters are read from the URL. Form fields (`application/x-www-form-urlencoded`)\n  are read from the request body for the routes marked as such.\n- Check the status code. Only the login routes and the 401 of every protected route\n  answer errors as JSON. Otherwise an error is a plain-text message (400, 404, 409 or 500, as listed),\n  or a short HTML page when the request is badly formed (400) or something was not found (404).\n- Some errors get no answer at all: the server closes the connection. This happens when a\n  directory (`overlay`, `special`) is not usable, when a form body is 32 KiB or larger and\n  where a route says so.\n- Many JSON answers have the content type `text/json`, and files are sent as\n  `application/octet-stream` even if they hold JSON. The content types listed here are the ones sent.\n- Routes that send a file also accept a `Range` header and then answer 206.\n- `overlay` selects the settings of one box (its `ID` from `/api/getBoxes`).\n  When omitted or unknown the base settings are used.\n- `special=library` switches a file route to the library directory and\n  `special=custom_img` to the custom picture directory.\n- Authentication is optional. It is enforced only when web login protection is\n  enabled. Then a request needs a bearer token (`Authorization: Bearer <token>`) or\n  the `tc_web_session` cookie that `POST /api/auth/login` sets. Routes marked\n  `security: []` are reachable without login.\n- The `/cache/`, `/content/` and `/v1`, `/v2`, `/v3` routes are not part of this document.\n- The server serves this document itself at `/api/openapi.json`. In the repository it is\n  `contrib/data/www/api/openapi.json`.\n",
+    "description": "This document describes every route under `/api` that the TeddyCloud server\nregisters in `src/server.c`. It is the basis for tooling such as an MCP server.\n\nConventions used throughout:\n\n- Routes are matched by prefix on the server. A route such as `/api/trigger`\n  accepts `/api/triggerExit`, so each trigger action is listed as its own path.\n  An unknown trigger action answers 200 with the body `FAILED`.\n- Query parameters are read from the URL. Form fields (`application/x-www-form-urlencoded`)\n  are read from the request body for the routes marked as such.\n- Check the status code. Only the login routes, the `/api/cfw` routes and the 401 of every\n  protected route answer errors as JSON. Otherwise an error is a plain-text message (400, 404, 409 or 500, as listed),\n  or a short HTML page when the request is badly formed (400) or something was not found (404).\n- Some errors get no answer at all: the server closes the connection. This happens when a\n  directory (`overlay`, `special`) is not usable, when a form body is 32 KiB or larger and\n  where a route says so.\n- Many JSON answers have the content type `text/json`, and files are sent as\n  `application/octet-stream` even if they hold JSON. The content types listed here are the ones sent.\n- Routes that send a file also accept a `Range` header and then answer 206.\n- `overlay` selects the settings of one box (its `ID` from `/api/getBoxes`).\n  When omitted or unknown the base settings are used.\n- `special=library` switches a file route to the library directory and\n  `special=custom_img` to the custom picture directory.\n- Authentication is optional. It is enforced only when web login protection is\n  enabled. Then a request needs a bearer token (`Authorization: Bearer <token>`) or\n  the `tc_web_session` cookie that `POST /api/auth/login` sets. Routes marked\n  `security: []` are reachable without login.\n- The `/cache/`, `/content/` and `/v1`, `/v2`, `/v3` routes are not part of this document.\n- The server serves this document itself at `/api/openapi.json`. In the repository it is\n  `contrib/data/www/api/openapi.json`.\n",
     "contact": {
       "name": "TeddyCloud project",
       "url": "https://github.com/toniebox-reverse-engineering/teddycloud"
@@ -81,6 +81,10 @@
     {
       "name": "Events",
       "description": "Server-sent events from the box."
+    },
+    {
+      "name": "Custom firmware",
+      "description": "Boxes with the open custom firmware. Every route answers 404 while `cfw.enabled` is off."
     }
   ],
   "paths": {
@@ -2411,6 +2415,854 @@
           }
         }
       }
+    },
+    "/api/cfw/boxes": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwBoxes",
+        "summary": "List the boxes with their firmware, battery and update state",
+        "responses": {
+          "200": {
+            "description": "Boxes.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwBoxes"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/tags": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwTags",
+        "summary": "List the tags with settings or events",
+        "responses": {
+          "200": {
+            "description": "Tags.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "tags"
+                  ],
+                  "properties": {
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "ruid",
+                          "kind",
+                          "timestamp"
+                        ],
+                        "properties": {
+                          "ruid": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "profile",
+                              "event"
+                            ]
+                          },
+                          "timestamp": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/tag": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwTag",
+        "summary": "Read the settings or the event of a tag",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Ruid"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tag. `kind` is `none` without settings.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwTag"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`ruid` is missing or not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "setCfwTag",
+        "summary": "Set the settings or the event of a tag",
+        "description": "Replaces all settings of the tag. The boxes get them at once or with their next freshness check.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Ruid"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "profile",
+                      "event"
+                    ]
+                  },
+                  "profile": {
+                    "$ref": "#/components/schemas/CfwProfile"
+                  },
+                  "event": {
+                    "$ref": "#/components/schemas/CfwEvent"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`ruid`, `kind` or a value is not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "500": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The settings could not be stored."
+          }
+        }
+      }
+    },
+    "/api/cfw/remote": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "sendCfwCommand",
+        "summary": "Send a remote command to a box",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "command"
+                ],
+                "properties": {
+                  "command": {
+                    "type": "string",
+                    "enum": [
+                      "pause",
+                      "continue",
+                      "stop",
+                      "next",
+                      "prev",
+                      "volume",
+                      "play",
+                      "status",
+                      "updateCheck"
+                    ]
+                  },
+                  "volume": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15,
+                    "description": "For `volume`."
+                  },
+                  "ruid": {
+                    "type": "string",
+                    "description": "For `play`: the tag to play."
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "For `play` instead of `ruid`: a TAF or TAP file, relative to the library directory."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The command or its argument is not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such box."
+          },
+          "409": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The box is not online or takes no remote commands."
+          },
+          "429": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "Too many commands are waiting."
+          }
+        }
+      }
+    },
+    "/api/cfw/status": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwStatus",
+        "summary": "Read the playback state of a box",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State. Fields the box has not reported are missing.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such box."
+          }
+        }
+      }
+    },
+    "/api/cfw/battery": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "getCfwBatteryLog",
+        "summary": "Download the battery log of a box",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Battery log.",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off, there is no such box or it has no log."
+          }
+        }
+      }
+    },
+    "/api/cfw/resume": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwResume",
+        "summary": "List the positions shared between boxes",
+        "responses": {
+          "200": {
+            "description": "Positions by tag.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CfwResume"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/resume/choose": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "chooseCfwResume",
+        "summary": "Decide a conflict of shared positions",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Ruid"
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "description": "Index in `branches` of `/api/cfw/resume`.",
+            "schema": {
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`ruid` or `branch` is missing or not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "409": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "There is no such conflict."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware": {
+      "get": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "listCfwFirmware",
+        "summary": "List the firmware library and the GitHub releases",
+        "responses": {
+          "200": {
+            "description": "Library.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CfwFirmware"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/upload": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "uploadCfwFirmware",
+        "summary": "Add an image, a release package or a setup page to the library",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "description": "Channel of the image.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "release",
+                "beta",
+                "alpha"
+              ],
+              "default": "beta"
+            }
+          },
+          {
+            "name": "hostname",
+            "in": "query",
+            "description": "Original ESP32 firmware only: new host name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "hostname_old",
+            "in": "query",
+            "description": "Original ESP32 firmware only: host name to replace.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "port",
+            "in": "query",
+            "description": "Original ESP32 firmware only: new port.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "build",
+            "in": "query",
+            "description": "Setup page only: image it belongs to. Omit for the default page.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "description": "Setup page only: platform of that image.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cc3200",
+                "esp32"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Added. An image or a package gives `image` and `images`, a setup page gives `page`.",
+            "content": {
+              "text/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "message"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "image": {
+                      "$ref": "#/components/schemas/CfwImage"
+                    },
+                    "images": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CfwImage"
+                      }
+                    },
+                    "page": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "label"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "No file was received or it was refused."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "500": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "Out of memory."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/edit": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "editCfwFirmware",
+        "summary": "Change the channel or the notes of an image",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "build",
+                  "platform"
+                ],
+                "properties": {
+                  "build": {
+                    "type": "integer"
+                  },
+                  "platform": {
+                    "type": "string",
+                    "enum": [
+                      "cc3200",
+                      "esp32"
+                    ]
+                  },
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "release",
+                      "beta",
+                      "alpha"
+                    ]
+                  },
+                  "notes": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The channel is not valid."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such image."
+          },
+          "500": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The change could not be saved."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/delete": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "deleteCfwFirmware",
+        "summary": "Delete an image from the library",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "build",
+                  "platform"
+                ],
+                "properties": {
+                  "build": {
+                    "type": "integer"
+                  },
+                  "platform": {
+                    "type": "string",
+                    "enum": [
+                      "cc3200",
+                      "esp32"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off or there is no such image."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/github": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "checkCfwGithub",
+        "summary": "Ask GitHub for new releases",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "502": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "GitHub could not be asked."
+          }
+        }
+      }
+    },
+    "/api/cfw/firmware/githubDownload": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "downloadCfwRelease",
+        "summary": "Download a GitHub release into the library",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tag"
+                ],
+                "properties": {
+                  "tag": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "400": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`tag` is missing."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off."
+          },
+          "502": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The download failed."
+          }
+        }
+      }
+    },
+    "/api/cfw/deliver": {
+      "post": {
+        "tags": [
+          "Custom firmware"
+        ],
+        "operationId": "deliverCfwFirmware",
+        "summary": "Assign an image to a box",
+        "description": "`message` tells when the box takes the image, or why it does not.",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": true,
+            "description": "`ID` of the box (see `/api/getBoxes`).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "build": {
+                    "type": "integer",
+                    "description": "Image to assign, 0 for none. Omit it with `now` to keep the assignment."
+                  },
+                  "now": {
+                    "type": "boolean",
+                    "description": "The box checks for its update at once."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/CfwOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "`cfw.enabled` is off, or there is no such box or image."
+          },
+          "409": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "The image is for another platform, or without `build`: the box takes no commands."
+          },
+          "429": {
+            "$ref": "#/components/responses/CfwError",
+            "description": "Without `build`: too many commands are waiting."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2534,6 +3386,26 @@
           "text/html": {
             "schema": {
               "type": "string"
+            }
+          }
+        }
+      },
+      "CfwOk": {
+        "description": "Done.",
+        "content": {
+          "text/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CfwMessage"
+            }
+          }
+        }
+      },
+      "CfwError": {
+        "description": "`ok` is `false` and `message` tells the reason.",
+        "content": {
+          "text/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CfwMessage"
             }
           }
         }
@@ -3328,6 +4200,837 @@
           },
           "max": {
             "description": "Upper limit for numeric types."
+          }
+        }
+      },
+      "CfwMessage": {
+        "type": "object",
+        "required": [
+          "ok",
+          "message"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "CfwBoxes": {
+        "type": "object",
+        "required": [
+          "boxes"
+        ],
+        "properties": {
+          "boxes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "commonName",
+                "boxName",
+                "isCfw",
+                "platform",
+                "esp32Delivered",
+                "pageVersion",
+                "version",
+                "capabilities",
+                "updateResult",
+                "rolledBackBuild",
+                "rolledBackReason",
+                "rolledBackTime",
+                "helloTime",
+                "helloValid",
+                "online",
+                "lastOfferedBuild",
+                "lastOfferTime",
+                "showBattery",
+                "settings",
+                "update"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "`ID` from `/api/getBoxes`."
+                },
+                "commonName": {
+                  "type": "string"
+                },
+                "boxName": {
+                  "type": "string"
+                },
+                "isCfw": {
+                  "type": "boolean",
+                  "description": "The last request came from the custom firmware."
+                },
+                "platform": {
+                  "type": "string",
+                  "enum": [
+                    "cc3200",
+                    "esp32"
+                  ]
+                },
+                "esp32Delivered": {
+                  "type": "integer",
+                  "description": "How often the original firmware of an ESP32 box got its assigned image."
+                },
+                "pageVersion": {
+                  "type": "integer"
+                },
+                "version": {
+                  "type": "integer",
+                  "description": "Build number the box runs."
+                },
+                "capabilities": {
+                  "type": "integer",
+                  "description": "Capability bits of the firmware."
+                },
+                "updateResult": {
+                  "type": "integer"
+                },
+                "rolledBackBuild": {
+                  "type": "integer"
+                },
+                "rolledBackReason": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "box",
+                    "left",
+                    "attempts"
+                  ]
+                },
+                "rolledBackTime": {
+                  "type": "integer",
+                  "description": "Unix time in seconds, 0 for none."
+                },
+                "helloTime": {
+                  "type": "integer",
+                  "description": "Unix time in seconds, 0 for none."
+                },
+                "helloValid": {
+                  "type": "boolean"
+                },
+                "online": {
+                  "type": "boolean"
+                },
+                "lastOfferedBuild": {
+                  "type": "integer"
+                },
+                "lastOfferTime": {
+                  "type": "integer",
+                  "description": "Unix time in seconds, 0 for none."
+                },
+                "showBattery": {
+                  "type": "boolean"
+                },
+                "battery": {
+                  "type": "object",
+                  "required": [
+                    "mv",
+                    "station",
+                    "low",
+                    "critical",
+                    "implausible",
+                    "reason",
+                    "time"
+                  ],
+                  "properties": {
+                    "mv": {
+                      "type": "integer",
+                      "description": "Voltage in millivolts."
+                    },
+                    "station": {
+                      "type": "boolean",
+                      "description": "On the charging station."
+                    },
+                    "low": {
+                      "type": "boolean"
+                    },
+                    "critical": {
+                      "type": "boolean"
+                    },
+                    "implausible": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": "integer"
+                    },
+                    "time": {
+                      "type": "integer",
+                      "description": "Unix time in seconds, 0 for none."
+                    },
+                    "percent": {
+                      "type": "integer"
+                    },
+                    "remainingMin": {
+                      "type": "integer",
+                      "description": "Playing time left in minutes."
+                    },
+                    "learned": {
+                      "type": "boolean",
+                      "description": "The capacity was learned from this box."
+                    }
+                  }
+                },
+                "settings": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "settingsSync",
+                    "remoteControl"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "settingsSync": {
+                      "type": "boolean"
+                    },
+                    "remoteControl": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "update": {
+                  "type": "object",
+                  "required": [
+                    "enabled",
+                    "channel",
+                    "mode",
+                    "target",
+                    "allowRolledBack",
+                    "next"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "release",
+                        "beta",
+                        "alpha",
+                        "none"
+                      ]
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "manual",
+                        "automatic"
+                      ]
+                    },
+                    "target": {
+                      "type": "integer",
+                      "description": "Assigned build, 0 for none."
+                    },
+                    "allowRolledBack": {
+                      "type": "boolean"
+                    },
+                    "next": {
+                      "type": "integer",
+                      "description": "Build the box gets with its next check, 0 for none."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CfwProfile": {
+        "type": "object",
+        "description": "Settings of a tonie. `null` or a missing field keeps the setting of the box.",
+        "properties": {
+          "resume": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "shuffle": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "sleepMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "speakerLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 15
+          },
+          "headphoneLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 15
+          },
+          "ledLevel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "0 on, 1 off, 2 dimmed, 5 off permanently, 6 dimmed permanently."
+          },
+          "slapLock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tiltLock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "volumeLock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "globalResume": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "CfwEvent": {
+        "type": "object",
+        "description": "What an event tag does.",
+        "required": [
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "action",
+                "mode",
+                "value"
+              ],
+              "properties": {
+                "action": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 19
+                },
+                "mode": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "value": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535,
+                  "description": "Up to 16383, for the idle times (actions 17 and 18) up to 65535 minutes."
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "tones": {
+            "type": "boolean",
+            "default": true,
+            "description": "Feedback tones."
+          },
+          "temporary": {
+            "type": "boolean",
+            "default": false,
+            "description": "The box settings hold until the box is switched off."
+          }
+        }
+      },
+      "CfwResumePosition": {
+        "type": "object",
+        "required": [
+          "box",
+          "base",
+          "listened",
+          "audioId",
+          "position",
+          "seed",
+          "index",
+          "chapters",
+          "flags",
+          "time"
+        ],
+        "properties": {
+          "box": {
+            "type": "string"
+          },
+          "base": {
+            "type": "integer"
+          },
+          "listened": {
+            "type": "integer"
+          },
+          "audioId": {
+            "type": "integer"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "chapters": {
+            "type": "integer"
+          },
+          "flags": {
+            "type": "integer"
+          },
+          "time": {
+            "type": "integer",
+            "description": "Unix time in seconds, 0 for none."
+          }
+        }
+      },
+      "CfwResume": {
+        "type": "object",
+        "required": [
+          "ruid",
+          "global",
+          "revision",
+          "last",
+          "conflict",
+          "branches",
+          "onBox"
+        ],
+        "properties": {
+          "ruid": {
+            "type": "string"
+          },
+          "global": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "last": {
+            "$ref": "#/components/schemas/CfwResumePosition"
+          },
+          "current": {
+            "$ref": "#/components/schemas/CfwResumePosition"
+          },
+          "conflict": {
+            "type": "boolean",
+            "description": "The positions of the boxes went apart, a user has to choose one of the `branches`."
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CfwResumePosition"
+            }
+          },
+          "onBox": {
+            "type": "string"
+          }
+        }
+      },
+      "CfwTag": {
+        "type": "object",
+        "required": [
+          "ruid",
+          "kind"
+        ],
+        "properties": {
+          "ruid": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "none",
+              "profile",
+              "event"
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "box",
+              "server",
+              "tool",
+              "unknown"
+            ]
+          },
+          "timestamp": {
+            "type": "integer"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/CfwProfile"
+          },
+          "event": {
+            "$ref": "#/components/schemas/CfwEvent"
+          },
+          "resume": {
+            "$ref": "#/components/schemas/CfwResume"
+          }
+        }
+      },
+      "CfwStatus": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "helloValid": {
+            "type": "boolean"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "integer"
+          },
+          "remote": {
+            "type": "boolean",
+            "description": "The box takes remote commands."
+          },
+          "queued": {
+            "type": "integer",
+            "description": "Commands waiting."
+          },
+          "status": {
+            "type": "object",
+            "required": [
+              "state",
+              "ruid",
+              "remotePlay",
+              "audioId",
+              "chapter",
+              "position",
+              "volume",
+              "limit",
+              "headphones",
+              "batteryMv",
+              "charging",
+              "locks",
+              "time"
+            ],
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "ruid": {
+                "type": "string",
+                "description": "Tag that plays, empty for none."
+              },
+              "remotePlay": {
+                "type": "boolean"
+              },
+              "audioId": {
+                "type": "integer"
+              },
+              "chapter": {
+                "type": "integer"
+              },
+              "position": {
+                "type": "integer"
+              },
+              "volume": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "headphones": {
+                "type": "boolean"
+              },
+              "batteryMv": {
+                "type": "integer"
+              },
+              "charging": {
+                "type": "boolean"
+              },
+              "locks": {
+                "type": "object",
+                "required": [
+                  "slap",
+                  "tilt",
+                  "volume"
+                ],
+                "properties": {
+                  "slap": {
+                    "type": "boolean"
+                  },
+                  "tilt": {
+                    "type": "boolean"
+                  },
+                  "volume": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "time": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              },
+              "file": {
+                "type": "string",
+                "description": "Library file played without a tag."
+              }
+            }
+          },
+          "lastResult": {
+            "type": "object",
+            "required": [
+              "command",
+              "result",
+              "time"
+            ],
+            "properties": {
+              "command": {
+                "type": "integer"
+              },
+              "result": {
+                "type": "integer"
+              },
+              "time": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              }
+            }
+          },
+          "lastLockedGesture": {
+            "type": "object",
+            "required": [
+              "gesture",
+              "source",
+              "time"
+            ],
+            "properties": {
+              "gesture": {
+                "type": "integer"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "figure",
+                  "box"
+                ]
+              },
+              "time": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              }
+            }
+          }
+        }
+      },
+      "CfwImage": {
+        "type": "object",
+        "required": [
+          "build",
+          "version",
+          "revision",
+          "buildDate",
+          "platform",
+          "original",
+          "patches",
+          "channel",
+          "source",
+          "githubTag",
+          "notes",
+          "added",
+          "size",
+          "page",
+          "pageLabel",
+          "pageRequires"
+        ],
+        "properties": {
+          "build": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "buildDate": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "cc3200",
+              "esp32"
+            ]
+          },
+          "original": {
+            "type": "boolean",
+            "description": "The original firmware of the ESP32 box."
+          },
+          "patches": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "release",
+              "beta",
+              "alpha",
+              "none"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "githubTag": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "added": {
+            "type": "integer",
+            "description": "Unix time in seconds, 0 for none."
+          },
+          "size": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer",
+            "description": "Version of its setup page, 0 for none."
+          },
+          "pageLabel": {
+            "type": "string"
+          },
+          "pageRequires": {
+            "type": "string",
+            "description": "Oldest firmware the setup page works with."
+          },
+          "pageNew": {
+            "type": "boolean",
+            "description": "The setup page differs from the one of the next older image. Only in the list."
+          }
+        }
+      },
+      "CfwFirmware": {
+        "type": "object",
+        "required": [
+          "images",
+          "defaultPage",
+          "github"
+        ],
+        "properties": {
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CfwImage"
+            }
+          },
+          "defaultPage": {
+            "type": "object",
+            "required": [
+              "page",
+              "label",
+              "requires"
+            ],
+            "properties": {
+              "page": {
+                "type": "integer"
+              },
+              "label": {
+                "type": "string"
+              },
+              "requires": {
+                "type": "string"
+              }
+            }
+          },
+          "github": {
+            "type": "object",
+            "required": [
+              "releases",
+              "lastCheck",
+              "message",
+              "repo",
+              "autoDownload"
+            ],
+            "properties": {
+              "releases": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "tag",
+                    "name",
+                    "published",
+                    "channel",
+                    "hasImage",
+                    "downloaded"
+                  ],
+                  "properties": {
+                    "tag": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "published": {
+                      "type": "string"
+                    },
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "release",
+                        "beta",
+                        "alpha",
+                        "none"
+                      ]
+                    },
+                    "hasImage": {
+                      "type": "boolean"
+                    },
+                    "downloaded": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "lastCheck": {
+                "type": "integer",
+                "description": "Unix time in seconds, 0 for none."
+              },
+              "message": {
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "autoDownload": {
+                "type": "integer"
+              }
+            }
           }
         }
       }

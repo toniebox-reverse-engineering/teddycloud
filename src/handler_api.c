@@ -18,6 +18,7 @@
 #include "handler.h"
 #include "handler_api.h"
 #include "http/mime.h"
+#include "cfw.h"
 #include "handler_cloud.h"
 #include "settings.h"
 #include "stats.h"
@@ -295,6 +296,39 @@ error_t handleApiAssignUnknown(HttpConnection *connection, const char_t *uri, co
     return httpOkResponse(connection);
 }
 
+/* "0=On|1=Off" -> "values": [{"value": 0, "label": "On"}, ...], without the values above max */
+static void settings_add_values_json(cJSON *jsonEntry, const char *values, uint32_t max)
+{
+    cJSON *jsonValues = cJSON_AddArrayToObject(jsonEntry, "values");
+    char *list = osAllocMem(osStrlen(values) + 1);
+    if (jsonValues == NULL || list == NULL)
+    {
+        osFreeMem(list);
+        return;
+    }
+    osStrcpy(list, values);
+
+    for (char *item = list; item != NULL;)
+    {
+        char *next = osStrchr(item, '|');
+        if (next != NULL)
+        {
+            *next++ = '\0';
+        }
+        char *sep = osStrchr(item, '=');
+        if (sep != NULL && strtoul(item, NULL, 10) <= max)
+        {
+            *sep = '\0';
+            cJSON *jsonValue = cJSON_CreateObject();
+            cJSON_AddNumberToObject(jsonValue, "value", strtol(item, NULL, 10));
+            cJSON_AddStringToObject(jsonValue, "label", sep + 1);
+            cJSON_AddItemToArray(jsonValues, jsonValue);
+        }
+        item = next;
+    }
+    osFreeMem(list);
+}
+
 error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     cJSON *json = cJSON_CreateObject();
@@ -376,7 +410,12 @@ error_t handleApiGetIndex(HttpConnection *connection, const char_t *uri, const c
             cJSON_AddNumberToObject(jsonEntry, "value", settings_get_unsigned_ovl(opt->option_name, overlay));
             cJSON_AddNumberToObject(jsonEntry, "valueInit", opt->init.unsigned_value);
             cJSON_AddNumberToObject(jsonEntry, "min", opt->min.unsigned_value);
-            cJSON_AddNumberToObject(jsonEntry, "max", opt->max.unsigned_value);
+            uint32_t max = settings_get_unsigned_max(opt, get_settings_ovl(overlay));
+            cJSON_AddNumberToObject(jsonEntry, "max", max);
+            if (opt->values != NULL)
+            {
+                settings_add_values_json(jsonEntry, opt->values, max);
+            }
             break;
         case TYPE_SIGNED:
             cJSON_AddStringToObject(jsonEntry, "type", "int");
@@ -1323,7 +1362,7 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
         cbr.multipart_add = &file_save_add;
         cbr.multipart_end = &file_save_end_cert;
 
-        ctx.root_path = rootPath;
+        ctx.root_path = strdup(rootPath); /* the setting may be freed during a long upload */
         ctx.overlay = overlay;
 
         switch (multipart_handle(connection, &cbr, &ctx))
@@ -1336,6 +1375,7 @@ error_t handleApiUploadCert(HttpConnection *connection, const char_t *uri, const
             statusCode = 500;
             break;
         }
+        osFreeMem((char *)ctx.root_path);
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
@@ -1451,7 +1491,7 @@ error_t handleApiESP32UploadFirmware(HttpConnection *connection, const char_t *u
         cbr.multipart_add = &file_save_add;
         cbr.multipart_end = &file_save_end_suffix;
 
-        ctx.root_path = rootPath;
+        ctx.root_path = strdup(rootPath); /* the setting may be freed during a long upload */
         ctx.overlay = overlay;
         ctx.filename = NULL;
 
@@ -1477,6 +1517,7 @@ error_t handleApiESP32UploadFirmware(HttpConnection *connection, const char_t *u
         }
 
         osFreeMem(ctx.filename);
+        osFreeMem((char *)ctx.root_path);
     }
 
     httpPrepareHeader(connection, "text/plain; charset=utf-8", osStrlen(message));
@@ -5387,6 +5428,19 @@ error_t getTagInfoJson(char ruid[17], cJSON *jsonTarget, bool_t validate, client
                 cJSON *tonieInfoCopy = cJSON_DetachItemFromObject(jsonSourceInfo, "tonieInfo");
                 cJSON_AddItemToObject(jsonEntry, "sourceInfo", tonieInfoCopy);
             }
+            if (cfw_tag_is_event_ruid(client_ctx->settings, ruid))
+            {
+                /* an event tag plays no content: the event tag picture instead of that of the content */
+                cJSON_DeleteItemFromObject(jsonEntry, "sourceInfo");
+                cJSON *jsonSourceInfo = cJSON_CreateObject();
+                addToniesJsonInfoJson(NULL, "", jsonSourceInfo);
+                cJSON *eventInfo = cJSON_DetachItemFromObject(jsonSourceInfo, "tonieInfo");
+                cJSON_Delete(jsonSourceInfo);
+                cJSON_ReplaceItemInObject(eventInfo, "series", cJSON_CreateString("Event tag"));
+                cJSON_ReplaceItemInObject(eventInfo, "picture", cJSON_CreateString(client_ctx->settings->cfw.event_image));
+                cJSON_AddItemToObject(jsonEntry, "sourceInfo", eventInfo);
+                cJSON_AddBoolToObject(jsonEntry, "cfwEvent", true);
+            }
 
             if (cJSON_IsArray(jsonTarget))
             {
@@ -5613,23 +5667,12 @@ error_t handleDeleteOverlay(HttpConnection *connection, const char_t *uri, const
     {
         return ERROR_FAILURE;
     }
-    if (get_overlay_id(overlay) == 0)
+    uint8_t overlay_id = settings_remove_box(overlay);
+    if (overlay_id == 0)
     {
-        TRACE_ERROR("No overlay detected %s\n", overlay);
+        TRACE_ERROR("Overlay %s is unknown or could not be removed\n", overlay);
         return ERROR_FAILURE;
     }
-    settings_t *settings = get_settings_cn(overlay);
-    uint8_t overlay_id = settings->internal.overlayNumber;
-    settings->internal.config_used = false;
-    if (settings_save() != NO_ERROR)
-    {
-        settings->internal.config_used = true;
-        TRACE_ERROR("Could not save the settings, overlay %s not removed\n", overlay);
-        return ERROR_FAILURE;
-    }
-    /* The slot still carries the box's name and values; loading the saved files clears it, so the box
-       starts over on its next connection. */
-    settings_load();
     tbs_box_removed(overlay_id);
     TRACE_INFO("Removed overlay %s\n", overlay);
 
