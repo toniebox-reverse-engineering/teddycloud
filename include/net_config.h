@@ -45,6 +45,10 @@ typedef struct
 
 typedef struct
 {
+    /* copies: a log connection outlives the strings of the settings, which are freed after a reload */
+    char box_id[65];
+    char overlay_id[65]; /* the key of the box in the settings, usually box_id; empty without a box */
+    char box_name[128];
     settings_t *settings;
     settings_t *settingsNoOverlay;
     toniebox_state_t *state;

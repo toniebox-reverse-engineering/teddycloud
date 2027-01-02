@@ -392,6 +392,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
     osMemset(client_ctx, 0x00, sizeof(client_ctx_t));
     client_ctx->settings = get_settings();
     client_ctx->state = get_toniebox_state();
+    tbs_set_box(client_ctx, NULL);
 
     if (connection->tlsContext && connection->private.api_access_only)
     {
@@ -403,7 +404,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
         {
             char_t boxId[BOX_CERT_ID_SIZE];
             bool hasBoxId = box_cert_id(subject, boxId);
-            const char_t *commonName = hasBoxId ? boxId : subject;
+            char_t *commonName = settings_sanitize_box_id(hasBoxId ? boxId : subject);
 
             if (hasBoxId && get_overlay_id(commonName) == 0)
             {
@@ -416,12 +417,14 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
                     TRACE_WARNING("Found unknown client certificate with CN=%s\n", commonName);
                 }
             }
-            if (get_overlay_id(commonName) > 0 || client_ctx->settings->core.allowNewBox)
+            if (get_overlay_id(commonName) > 0 || (commonName[0] != '\0' && client_ctx->settings->core.allowNewBox))
             {
                 client_ctx->settings = get_settings_cn(commonName);
+                tbs_set_box(client_ctx, commonName);
                 connection->private.authenticated = client_ctx->settings->toniebox.api_access &&
                                                     box_cert_accepted(connection->tlsContext, client_ctx->settings);
             }
+            osFreeMem(commonName);
             client_ctx->state = get_toniebox_state_id(client_ctx->settings->internal.overlayNumber);
 
             char *ua = connection->request.userAgent;
@@ -569,8 +572,6 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
             }
         }
     }
-    client_ctx->state->box.id = client_ctx->settings->commonName;
-    client_ctx->state->box.name = client_ctx->settings->boxName;
     client_ctx->settingsNoOverlay = client_ctx->settings;
 
     char *ipStr = ipAddrToString(&connection->socket->remoteIpAddr, NULL);
@@ -605,7 +606,7 @@ error_t httpServerRequestCallback(HttpConnection *connection, const char_t *uri,
 
         if (boxSeen)
         {
-            cfw_box_seen(client_ctx->settings, boxBuild, connection->request.cfwBuild);
+            cfw_box_seen(client_ctx, boxBuild, connection->request.cfwBuild);
             cfw_box_host_seen(connection->request.hostFull);
         }
 
@@ -811,6 +812,15 @@ static error_t httpServerLoadCertificate(
     return error;
 }
 
+static error_t httpServerSelectWebCertificate(
+    TlsContext *tlsContext,
+    const char_t *selectedProtocol)
+{
+    (void)selectedProtocol;
+
+    return httpServerLoadCertificate(tlsContext, FALSE);
+}
+
 static error_t httpServerSelectBoxCertificate(
     TlsContext *tlsContext,
     const char_t *selectedProtocol)
@@ -878,7 +888,8 @@ error_t httpServerTlsInitCallback(HttpConnection *connection, TlsContext *tlsCon
     error_t error = httpServerConfigureTls(tlsContext, TLS_CLIENT_AUTH_NONE);
     if (!error)
     {
-        error = httpServerLoadCertificate(tlsContext, FALSE);
+        // Runs for each handshake: a renegotiation must not use the certificate of a former reload.
+        error = tlsSetAlpnCallback(tlsContext, httpServerSelectWebCertificate);
     }
     return error;
 }
@@ -997,6 +1008,7 @@ void server_init(bool test)
     settings_set_bool("internal.exit", FALSE);
     sse_init();
     web_auth_init();
+    cfw_init();
 
     HttpServerSettings http_settings;
     HttpServerSettings https_web_settings;
@@ -1086,7 +1098,6 @@ void server_init(bool test)
     mqtt_server_init();
 
     tonies_init();
-    cfw_init();
     if (get_settings()->core.tonies_json_auto_update || test)
     {
         tonies_update();

@@ -17,6 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sim import cfw  # noqa: E402
+from sim.mqtt_broker import MqttBroker  # noqa: E402
 
 BASE = urlparse(os.environ.get("TEDDYCLOUD_BASE_URL", "http://127.0.0.1:80"))
 SANDBOX = os.environ.get("TC_SANDBOX")
@@ -141,3 +142,31 @@ def test_query_waits_for_the_box_it_plays_on(boxes):
     time.sleep(0.5)
     a.report(320, base=3, listened=60)  # taken off a
     assert b.answer() == (0, 4, 320)
+
+
+def test_conflict_reaches_the_mqtt_device_of_a_renamed_box(boxes):
+    _, b = boxes
+    new = cfw.box("deadbeefcf23")
+    assert new.request("GET", "/v1/time")[0] == 200
+    new.close()
+    assert api("GET", "/api/triggerWriteConfig")[0] == 200
+    time.sleep(1.2)
+    path = Path(SANDBOX) / "config" / "config.overlay.ini"
+    path.write_text(path.read_text().replace("overlay.deadbeefcf23.", "overlay.attic."))
+    wait_until(lambda: "attic" in {entry["id"] for entry in api_json("GET", "/api/cfw/boxes")[1]["boxes"]})
+    renamed = FigureBox("deadbeefcf23")
+    broker = MqttBroker()
+    try:
+        set_setting("mqtt.hostname", "127.0.0.1")
+        set_setting("mqtt.port", broker.port)
+        set_setting("mqtt.enabled", True)
+        topic = broker.wait_subscribed("/box/deadbeefcf23/CfwPause/set", timeout=30).replace("CfwPause/set", "CfwResumeConflict")
+        renamed.report(400, base=4, listened=90)
+        b.report(500, base=4, listened=90)
+        wait_until(lambda: broker.value(topic) == FIGURE_RUID)
+        assert api("POST", f"/api/cfw/resume/choose?ruid={FIGURE_RUID}&branch=0")[0] == 200
+        wait_until(lambda: broker.value(topic) == "")
+    finally:
+        set_setting("mqtt.enabled", False)
+        broker.close()
+        renamed.close()

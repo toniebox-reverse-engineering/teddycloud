@@ -34,24 +34,14 @@ static const struct
 };
 
 /* the context is the ID of the box: its overlay changes when a box before it is deleted */
-static settings_t *ctx_settings(void *ctx)
-{
-    uint8_t overlay = get_overlay_id(ctx);
-    return overlay == 0 ? NULL : get_settings_id(overlay);
-}
-
 static void send_command(void *ctx, uint8_t command, const uint8_t *args, size_t argsLength)
 {
-    settings_t *settings = ctx_settings(ctx);
+    const char *boxId = ctx;
     char message[96];
-    if (settings == NULL)
-    {
-        return;
-    }
-    uint_t status = cfw_remote_send(settings, command, args, argsLength, message, sizeof(message));
+    uint_t status = cfw_remote_send(boxId, command, args, argsLength, message, sizeof(message));
     if (status != 200)
     {
-        TRACE_WARNING("CFW: MQTT command %u for box %s not sent: %s\r\n", command, settings->internal.overlayUniqueId, message);
+        TRACE_WARNING("CFW: MQTT command %u for box %s not sent: %s\r\n", command, boxId, message);
     }
 }
 

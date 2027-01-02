@@ -1131,27 +1131,18 @@ void mqtt_box_cmd_slap_dir_tx(t_ha_info *ha_info, const t_ha_entity *entity, voi
 error_t mqtt_init_box(t_ha_info *ha_box_instance, client_ctx_t *client_ctx)
 {
     t_ha_entity entity;
-    const char *box_id = client_ctx->state->box.id;
-    const char *box_name = client_ctx->state->box.name;
-
-    if (!box_id)
-    {
-        box_id = "NULL";
-    }
-    if (!box_name)
-    {
-        box_name = "NULL";
-    }
+    const char *box_id = client_ctx->box_id;
+    const char *box_name = client_ctx->box_name;
 
     if (client_ctx->settings->internal.overlayNumber == 0)
     {
         TRACE_INFO("Skipping client '%s' (cn: '%s')\r\n", box_name, box_id);
         return ERROR_ABORTED; // Skip clients without an overlay / box
     }
-    const char *overlay_unique_id = client_ctx->settings->internal.overlayUniqueId;
-    if (!overlay_unique_id || overlay_unique_id[0] == '\0')
+    const char *overlay_unique_id = client_ctx->overlay_id;
+    if (overlay_unique_id[0] == '\0')
     {
-        /* the settings are being loaded again, the box is registered with its next event */
+        /* the settings are being loaded again or moved, the box is registered with its next event */
         return ERROR_ABORTED;
     }
 
@@ -1485,10 +1476,17 @@ static t_ha_info *mqtt_find_box_locked(const char *box_id)
     return ret;
 }
 
-t_ha_info *mqtt_find_box(const char *box_id)
+t_ha_info *mqtt_find_box(const char *overlay_unique_id)
 {
+    t_ha_info *ret = NULL;
     mutex_lock(MUTEX_MQTT_BOX);
-    t_ha_info *ret = mqtt_find_box_locked(box_id);
+    for (size_t pos = 0; pos < MQTT_BOX_INSTANCES && ret == NULL; pos++)
+    {
+        if (ha_box_instances[pos].initialized && !osStrcmp(mqtt_box_cmd_contexts[pos].unique_id, overlay_unique_id))
+        {
+            ret = &ha_box_instances[pos];
+        }
+    }
     mutex_unlock(MUTEX_MQTT_BOX);
     return ret;
 }
@@ -1496,7 +1494,7 @@ t_ha_info *mqtt_find_box(const char *box_id)
 t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
 {
     mutex_lock(MUTEX_MQTT_BOX);
-    const char *box_id = client_ctx->state->box.id;
+    const char *box_id = client_ctx->box_id;
     t_ha_info *ret = mqtt_find_box_locked(box_id);
     if (ret)
     {
@@ -1507,7 +1505,7 @@ t_ha_info *mqtt_get_box(client_ctx_t *client_ctx)
         const char *common_name = client_ctx->settings->commonName;
         const char *unique_id = client_ctx->settings->internal.overlayUniqueId;
         if (client_ctx->settings->internal.overlayNumber > 0 &&
-            common_name && box_id && !osStrcmp(common_name, box_id) &&
+            common_name && !osStrcmp(common_name, box_id) &&
             unique_id && unique_id[0] != '\0')
         {
             osSnprintf(cmd_ctx->unique_id, sizeof(cmd_ctx->unique_id), "%s", unique_id);

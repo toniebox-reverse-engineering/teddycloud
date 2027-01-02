@@ -1,5 +1,6 @@
 #include "toniebox_state.h"
 #include "settings.h"
+#include "mutex_manager.h"
 #include "server_helpers.h"
 
 static toniebox_state_t Box_State_Overlay[MAX_OVERLAYS];
@@ -19,6 +20,27 @@ toniebox_state_t *get_toniebox_state()
 toniebox_state_t *get_toniebox_state_id(uint8_t id)
 {
     return &Box_State_Overlay[id];
+}
+
+void tbs_set_box(client_ctx_t *client_ctx, const char *box_id)
+{
+    /* a reload puts the default values in place first */
+    mutex_lock(MUTEX_SETTINGS);
+    /* the settings may have moved since the lookup, they belong to another box then */
+    bool found = box_id != NULL && client_ctx->settings->internal.overlayNumber > 0;
+    osSnprintf(client_ctx->box_id, sizeof(client_ctx->box_id), "%s", found ? box_id : client_ctx->settings->commonName);
+    bool own = osStrcmp(client_ctx->box_id, client_ctx->settings->commonName) == 0;
+    osSnprintf(client_ctx->overlay_id, sizeof(client_ctx->overlay_id), "%s", own ? client_ctx->settings->internal.overlayUniqueId : "");
+    osSnprintf(client_ctx->box_name, sizeof(client_ctx->box_name), "%s", client_ctx->settings->boxName);
+    mutex_unlock(MUTEX_SETTINGS);
+}
+
+bool tbs_box_moved(const client_ctx_t *client_ctx)
+{
+    mutex_lock(MUTEX_SETTINGS);
+    bool moved = osStrncmp(client_ctx->box_id, client_ctx->settings->commonName, sizeof(client_ctx->box_id) - 1) != 0;
+    mutex_unlock(MUTEX_SETTINGS);
+    return moved;
 }
 
 void tbs_box_removed(uint8_t overlay_id)

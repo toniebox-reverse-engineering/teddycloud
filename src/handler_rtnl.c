@@ -37,6 +37,10 @@ static error_t rtnlParse(HttpConnection *connection, client_ctx_t *client_ctx)
     bool received = false;
     do
     {
+        if (tbs_box_moved(client_ctx))
+        {
+            return NO_ERROR;
+        }
         /* check for enough data for the length header */
         if (pos + 4 > size)
         {
@@ -113,7 +117,13 @@ static error_t rtnlServe(HttpConnection *connection, client_ctx_t *client_ctx)
             break;
         }
         error = httpReceive(connection, &connection->buffer[pos], HTTP_SERVER_BUFFER_SIZE - pos, &length, 0);
-        if (error == NO_ERROR && length > 0)
+        if (tbs_box_moved(client_ctx))
+        {
+            /* the box finds its settings with a new connection, the server would go on with this one */
+            socketShutdown(connection->socket, SOCKET_SD_BOTH);
+            error = ERROR_ABORTED;
+        }
+        else if (error == NO_ERROR && length > 0)
         {
             lastData = osGetSystemTime();
             connection->response.contentLength = pos + length;
@@ -136,7 +146,8 @@ static error_t rtnlServe(HttpConnection *connection, client_ctx_t *client_ctx)
 error_t handleRtnl(HttpConnection *connection, const char_t *uri, const char_t *queryString, client_ctx_t *client_ctx)
 {
     error_t error = rtnlParse(connection, client_ctx);
-    if (error != NO_ERROR || !cfw_rtnl_idle(connection))
+    /* rtnlServe also ends the connection of a box whose settings moved during this request */
+    if (error != NO_ERROR || (!cfw_rtnl_idle(connection) && !tbs_box_moved(client_ctx)))
     {
         return error;
     }

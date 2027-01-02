@@ -1,5 +1,6 @@
 #include "box_cert.h"
 
+#include <ctype.h>
 #include <string.h>
 
 static bool contains(const char *text, const char *part)
@@ -22,7 +23,15 @@ bool box_cert_id(const char *subject, char id[BOX_CERT_ID_SIZE])
     {
         return false;
     }
-    memcpy(id, quoted ? &subject[2] : subject, 12);
-    id[12] = '\0';
-    return true;
+    const char *name = quoted ? &subject[2] : subject;
+    size_t idLength = 0;
+    for (size_t i = 0; i < 12; i++)
+    {
+        if (isalnum((unsigned char)name[i]) || name[i] == '_' || name[i] == '-')
+        {
+            id[idLength++] = name[i];
+        }
+    }
+    id[idLength] = '\0';
+    return idLength > 0;
 }

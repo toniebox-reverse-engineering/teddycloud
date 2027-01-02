@@ -40,8 +40,6 @@ static void settings_changed();
 static error_t settings_save_ovl(bool overlay);
 static error_t settings_load_ovl(bool overlay);
 static void settings_remember_file_time(bool overlay);
-static setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId);
-static char *settings_sanitize_box_id(const char *input_id);
 
 /* macros */
 #define ERR_RETURN(command)    \
@@ -107,6 +105,17 @@ static void settings_free_later(void *ptr)
         osFreeMem(ptr); // out of memory: better a (very unlikely) race than a leak
     }
     mutex_unlock(MUTEX_SETTINGS_FREE);
+}
+
+/* Swaps under a lock: a request may set a value while a reload replaces it, and the old memory must be
+   parked by only one of them. */
+static void settings_replace(void **ptr, void *value)
+{
+    mutex_lock(MUTEX_SETTINGS_FREE);
+    void *old = *ptr;
+    *ptr = value;
+    mutex_unlock(MUTEX_SETTINGS_FREE);
+    settings_free_later(old);
 }
 
 /* all: also release what is still within the grace period (shutdown) */
@@ -555,13 +564,14 @@ void overlay_settings_init_opt(setting_item_t *opt, setting_item_t *opt_src)
             *((uint32_t *)opt->ptr) = *((uint32_t *)opt_src->ptr);
             break;
         case TYPE_STRING:
-            *((char **)opt->ptr) = strdup(*((char **)opt_src->ptr));
+            settings_replace(opt->ptr, strdup(*((char **)opt_src->ptr)));
             break;
         case TYPE_U64_ARRAY:
             if (opt_src->size > 0)
             {
-                *((uint64_t **)opt->ptr) = osAllocMem(sizeof(uint64_t *) * opt_src->size);
-                osMemcpy(*((uint64_t **)opt->ptr), *((uint64_t **)opt_src->ptr), sizeof(uint64_t *) * opt_src->size);
+                uint64_t *array = osAllocMem(sizeof(uint64_t) * opt_src->size);
+                osMemcpy(array, *((uint64_t **)opt_src->ptr), sizeof(uint64_t) * opt_src->size);
+                settings_replace(opt->ptr, array);
             }
             break;
         default:
@@ -682,7 +692,8 @@ settings_t *get_settings_cn(const char *commonName)
     return get_settings();
 }
 
-uint8_t get_overlay_id(const char *overlay_unique_id)
+/* under the lock */
+static uint8_t find_overlay(const char *overlay_unique_id)
 {
     if (overlay_unique_id == NULL || osStrlen(overlay_unique_id) == 0)
     {
@@ -697,6 +708,35 @@ uint8_t get_overlay_id(const char *overlay_unique_id)
         }
     }
     return 0;
+}
+
+uint8_t get_overlay_id(const char *overlay_unique_id)
+{
+    if (overlay_unique_id == NULL)
+    {
+        return 0;
+    }
+    /* a reload puts the default values in place first */
+    mutex_lock(MUTEX_SETTINGS);
+    uint8_t overlay = find_overlay(overlay_unique_id);
+    mutex_unlock(MUTEX_SETTINGS);
+    return overlay;
+}
+
+uint8_t settings_lock_box(const char *overlay_unique_id)
+{
+    mutex_lock(MUTEX_SETTINGS);
+    uint8_t overlay = find_overlay(overlay_unique_id);
+    if (overlay == 0)
+    {
+        mutex_unlock(MUTEX_SETTINGS);
+    }
+    return overlay;
+}
+
+void settings_unlock_box()
+{
+    mutex_unlock(MUTEX_SETTINGS);
 }
 
 void settings_resolve_dir(char **resolvedPath, char *path, char *basePath)
@@ -772,13 +812,7 @@ static void settings_generate_internal_dirs(settings_t *settings)
 
     osFreeMem(tmpPath);
 
-#define SETTINGS_SWAP_PATH(field)             \
-    do                                        \
-    {                                         \
-        char *old = settings->internal.field; \
-        settings->internal.field = field;     \
-        settings_free_later(old);             \
-    } while (0)
+#define SETTINGS_SWAP_PATH(field) settings_replace((void **)&settings->internal.field, field)
     SETTINGS_SWAP_PATH(basedirfull);
     SETTINGS_SWAP_PATH(certdirfull);
     SETTINGS_SWAP_PATH(configdirfull);
@@ -800,6 +834,11 @@ static void settings_changed()
 
 void settings_changed_id(uint8_t settingsId)
 {
+    bool reload = settingsId == 0;
+    if (reload)
+    {
+        cfw_lock();
+    }
     mutex_lock(MUTEX_SETTINGS);
 
     Settings_Overlay[settingsId].internal.config_changed = true;
@@ -809,17 +848,21 @@ void settings_changed_id(uint8_t settingsId)
     config_file_path = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, CONFIG_FILE);
     config_overlay_file_path = custom_asprintf("%s%c%s", settings_get_string("internal.configdirfull"), PATH_SEPARATOR, CONFIG_OVERLAY_FILE);
 
-    if (settingsId == 0)
+    if (reload)
     {
         settings_load_ovl(true);
     }
 
     mutex_unlock(MUTEX_SETTINGS);
+    if (reload)
+    {
+        cfw_unlock();
+    }
 }
 
-/* reload: the overlay is re-initialised right after, readers may still use it. Old strings/arrays are
-   parked (see settings_free_later), the pointers stay valid (no NULL window) until the init replaces
-   them, and the option map is kept (option_map_init refreshes it in place). */
+/* reload: the overlay is re-initialised right after, readers may still use it. The strings/arrays stay
+   until the init replaces them (see settings_replace), and the option map is kept (option_map_init
+   refreshes it in place). */
 static void settings_deinit_ovl(uint8_t overlayNumber, bool reload)
 {
     if (overlayNumber >= MAX_OVERLAYS)
@@ -847,31 +890,18 @@ static void settings_deinit_ovl(uint8_t overlayNumber, bool reload)
         switch (opt->type)
         {
         case TYPE_STRING:
-            if (*((char **)opt->ptr))
+            if (!reload)
             {
-                if (reload)
-                {
-                    settings_free_later(*((char **)opt->ptr));
-                }
-                else
-                {
-                    osFreeMem(*((char **)opt->ptr));
-                    *((char **)opt->ptr) = NULL;
-                }
+                osFreeMem(*((char **)opt->ptr));
+                *((char **)opt->ptr) = NULL;
             }
             break;
         case TYPE_U64_ARRAY:
-            if (opt->size > 0)
+            opt->size = 0;
+            if (!reload)
             {
-                if (reload)
-                {
-                    settings_free_later(*((uint64_t **)opt->ptr));
-                }
-                else
-                {
-                    osFreeMem(*((uint64_t **)opt->ptr));
-                }
-                opt->size = 0;
+                osFreeMem(*((uint64_t **)opt->ptr));
+                *((uint64_t **)opt->ptr) = NULL;
             }
             break;
         default:
@@ -933,13 +963,13 @@ static void settings_init_opt(setting_item_t *opt)
         break;
     case TYPE_STRING:
         TRACE_DEBUG("  %s = %s\r\n", opt->option_name, opt->init.string_value);
-        *((char **)opt->ptr) = strdup(opt->init.string_value);
+        settings_replace(opt->ptr, strdup(opt->init.string_value));
         break;
     case TYPE_U64_ARRAY:
         TRACE_DEBUG("  %s = size(%" PRIuSIZE ")\r\n", opt->option_name, opt->size);
         if (opt->size > 0)
         {
-            *((uint64_t **)opt->ptr) = osAllocMem(sizeof(uint64_t *) * opt->size);
+            settings_replace(opt->ptr, osAllocMem(sizeof(uint64_t) * opt->size));
         }
         break;
     default:
@@ -1126,8 +1156,36 @@ static error_t settings_save_ovl(bool overlay)
     return NO_ERROR;
 }
 
+uint8_t settings_remove_box(const char *overlay_unique_id)
+{
+    cfw_lock();
+    uint8_t overlay = settings_lock_box(overlay_unique_id);
+    if (overlay == 0)
+    {
+        cfw_unlock();
+        return 0;
+    }
+    Settings_Overlay[overlay].internal.config_used = false;
+    if (settings_save_ovl(false) == NO_ERROR && settings_save_ovl(true) == NO_ERROR)
+    {
+        /* The slot still carries the box's name and values; loading the saved files clears it, so the box
+           starts over on its next connection. */
+        settings_load_ovl(false);
+        settings_load_ovl(true);
+    }
+    else
+    {
+        Settings_Overlay[overlay].internal.config_used = true;
+        overlay = 0;
+    }
+    settings_unlock_box();
+    cfw_unlock();
+    return overlay;
+}
+
 error_t settings_load()
 {
+    cfw_lock();
     mutex_lock(MUTEX_SETTINGS);
     error_t err = NO_ERROR;
 
@@ -1137,6 +1195,7 @@ error_t settings_load()
         err = settings_load_ovl(true);
     }
     mutex_unlock(MUTEX_SETTINGS);
+    cfw_unlock();
     return err;
 }
 
@@ -1233,7 +1292,7 @@ static error_t settings_load_ovl(bool overlay)
                 {
                     value_str = NULL;
                 }
-                else if (get_overlay_id(overlay_unique_id) == 0)
+                else if (find_overlay(overlay_unique_id) == 0)
                 {
                     for (size_t i = 1; i < MAX_OVERLAYS; i++)
                     {
@@ -1254,7 +1313,7 @@ static error_t settings_load_ovl(bool overlay)
             else
             {
                 // Find the corresponding setting item
-                setting_item_t *opt = settings_get_by_name_ovl(option_name, overlay_unique_id);
+                setting_item_t *opt = settings_get_by_name_id(option_name, find_overlay(overlay_unique_id));
                 if (opt != NULL)
                 {
                     // temporaries for the bounds-checked numeric cases below
@@ -1318,11 +1377,7 @@ static error_t settings_load_ovl(bool overlay)
                         TRACE_DEBUG("%s=%f\r\n", opt->option_name, *((float *)opt->ptr));
                         break;
                     case TYPE_STRING:
-                        {
-                            char *old = *((char **)opt->ptr);
-                            *((char **)opt->ptr) = strdup(value_str);
-                            settings_free_later(old);
-                        }
+                        settings_replace(opt->ptr, strdup(value_str));
                         TRACE_DEBUG("%s=%s\r\n", opt->option_name, *((char **)opt->ptr));
                         break;
 
@@ -1442,7 +1497,7 @@ setting_item_t *settings_get_by_name_ovl(const char *item, const char *overlay_n
     return settings_get_by_name_id(item, get_overlay_id(overlay_name));
 }
 
-static setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId)
+setting_item_t *settings_get_by_name_id(const char *item, uint8_t settingsId)
 {
     int pos = 0;
     setting_item_t *option_map = Option_Map_Overlay[settingsId];
@@ -1792,10 +1847,7 @@ bool settings_set_string_id(const char *item, const char *value, uint8_t setting
         return false;
     }
 
-    char **ptr = (char **)opt->ptr;
-    char *old_ptr = *ptr;
-
-    *ptr = strdup(value);
+    settings_replace(opt->ptr, strdup(value));
 
     if (settingsId > 0)
     {
@@ -1805,8 +1857,6 @@ bool settings_set_string_id(const char *item, const char *value, uint8_t setting
     {
         settings_changed_id(settingsId);
     }
-
-    settings_free_later(old_ptr);
 
     return true;
 }
@@ -1857,21 +1907,13 @@ bool settings_set_u64_array_id(const char *item, const uint64_t *value, size_t l
         return false;
     }
 
-    uint64_t **ptr = (uint64_t **)opt->ptr;
-    if (*ptr)
+    uint64_t *array = osAllocMem(sizeof(uint64_t) * len);
+    if (array)
     {
-        if (opt->size > 0)
-        {
-            opt->size = 0;
-            settings_free_later(*ptr);
-        }
+        osMemcpy(array, value, sizeof(uint64_t) * len);
     }
-
-    *ptr = osAllocMem(sizeof(uint64_t) * len);
-    if (*ptr)
-    {
-        osMemcpy(*ptr, value, sizeof(uint64_t) * len);
-    }
+    opt->size = 0;
+    settings_replace(opt->ptr, array);
     opt->size = len;
 
     if (settingsId > 0)
@@ -1907,7 +1949,7 @@ void settings_loop()
     }
 }
 
-static char *settings_sanitize_box_id(const char *input_id)
+char *settings_sanitize_box_id(const char *input_id)
 {
     char *new_str = osAllocMem(osStrlen(input_id) + 1);
     if (new_str == NULL)

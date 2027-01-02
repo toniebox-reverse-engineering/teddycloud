@@ -124,8 +124,7 @@ static void mqtt_connection_update_context(MqttClientConnection *conn, const cha
                         conn->client_ctx.settings = box_settings;
                         conn->client_ctx.settingsNoOverlay = box_settings;
                         conn->client_ctx.state = get_toniebox_state_id(box_settings->internal.overlayNumber);
-                        conn->client_ctx.state->box.id = conn->client_ctx.settings->commonName;
-                        conn->client_ctx.state->box.name = conn->client_ctx.settings->boxName;
+                        tbs_set_box(&conn->client_ctx, mac);
                     }
                 }
             }
@@ -449,8 +448,7 @@ static bool mqtt_connection_update_context_from_cert(MqttClientConnection *conn)
     conn->client_ctx.settings = box_settings;
     conn->client_ctx.settingsNoOverlay = box_settings;
     conn->client_ctx.state = get_toniebox_state_id(box_settings->internal.overlayNumber);
-    conn->client_ctx.state->box.id = conn->client_ctx.settings->commonName;
-    conn->client_ctx.state->box.name = conn->client_ctx.settings->boxName;
+    tbs_set_box(&conn->client_ctx, boxId);
     return true;
 }
 
@@ -942,7 +940,7 @@ void mqtt_server_publish_fresh_tonies(client_ctx_t *client_ctx)
             if (payload != NULL)
             {
                 char topic[128];
-                osSnprintf(topic, sizeof(topic), "toniebox/%s/fresh-tonies", client_ctx->state->box.id);
+                osSnprintf(topic, sizeof(topic), "toniebox/%s/fresh-tonies", client_ctx->box_id);
                 mqtt_server_publish(client_ctx, topic, payload);
                 osFreeMem(payload);
             }
