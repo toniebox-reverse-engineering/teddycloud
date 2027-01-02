@@ -43,12 +43,35 @@ def test_upload_for_a_new_box_goes_to_its_own_directory():
 
     global_client = Path(SANDBOX) / "certs" / "client" / "client.der"
     before = global_client.read_bytes() if global_client.exists() else None
-
-    boundary = "----upload"
-    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"client.der\"\r\n"
-            f"Content-Type: application/octet-stream\r\n\r\n").encode() + b"\x30\x03\x02\x01\x00" + f"\r\n--{boundary}--\r\n".encode()
-    status, _ = request("POST", f"/api/uploadCert?overlay={overlay}", body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    assert status == 200
+    assert upload(f"overlay={overlay}", {"client.der": b"\x30\x03\x02\x01\x00"}) == 200
 
     assert (Path(SANDBOX) / "certs" / "client" / "deadbeef0030" / "client.der").exists()
     assert (global_client.read_bytes() if global_client.exists() else None) == before
+
+
+def upload(query, files):
+    boundary = "----upload"
+    body = b""
+    for name, data in files.items():
+        body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
+                 f"Content-Type: application/octet-stream\r\n\r\n").encode() + data + b"\r\n"
+    body += f"--{boundary}--\r\n".encode()
+    return request("POST", f"/api/uploadCert?{query}", body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})[0]
+
+
+def test_upload_by_mac_for_a_box_set_up_in_the_browser():
+    """the box is not known yet: its certificates go to <certdir>/<mac>, and become the default ones only where
+    there are none (the sandbox has default ones: they stay)"""
+    certs = Path(SANDBOX) / "certs" / "client"
+    files = {"ca.der": b"\x30\x03\x02\x01\x01", "client.der": b"\x30\x03\x02\x01\x02", "private.der": b"\x30\x03\x02\x01\x03"}
+    defaults = {name: (certs / name).read_bytes() for name in files}
+    assert upload("mac=DEADBEEF0031", files) == 200
+    for name, data in files.items():
+        assert (certs / "deadbeef0031" / name).read_bytes() == data
+        assert (certs / name).read_bytes() == defaults[name]
+
+
+def test_upload_by_mac_refuses_a_bad_mac():
+    files = {"ca.der": b"\x30\x03\x02\x01\x01"}
+    assert upload("mac=nothex000000", files) == 400
+    assert upload("mac=12345", files) == 400

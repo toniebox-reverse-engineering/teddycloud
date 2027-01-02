@@ -34,10 +34,15 @@ typedef enum
 /* range_ext.c: what to answer for a Range request on a resource of the given size */
 HttpRangeResult httpExtResolveRange(const HttpRangeHeader *range, uint32_t size, uint32_t *first, uint32_t *last);
 
-#define HTTP_REQUEST_PRIVATE_HEADER_FIELDS      \
-    char userAgent[128 + 1];                    \
+/* hostFull: the Host header, not cut short like host; cfwBuild: X-CFW-Build, the build of the custom firmware;
+   cfwRolledBack: X-CFW-Rolled-Back, the build the last trial start rolled back; 0: none */
+#define HTTP_REQUEST_PRIVATE_HEADER_FIELDS         \
+    char userAgent[128 + 1];                       \
+    char hostFull[128 + 1];                        \
     char ifRange[HTTP_SERVER_IFRANGE_MAX_LEN + 1]; \
-    HttpRangeHeader Range;
+    HttpRangeHeader Range;                         \
+    uint32_t cfwBuild;                             \
+    uint32_t cfwRolledBack;
 
 #define HTTP_RESPONSE_PRIVATE_HEADER_FIELDS \
     const char *contentRange;

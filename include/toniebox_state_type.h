@@ -38,8 +38,6 @@ typedef enum
 
 typedef struct
 {
-    const char *id;
-    const char *name;
     bool playback;
     bool charger;
     uint32_t volumeLevel;
